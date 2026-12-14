@@ -50,17 +50,20 @@ Full design and rationale: `/Users/syedrahman/.claude/plans/read-this-code-silly
    # — or — build once and let the backend serve it at http://localhost:8000 :
    npm run build
    ```
-   Sign in as the admin, then go to **Rooms & Beds** to create rooms/beds, pair devices,
-   and copy a bed's **join code** (and a device token when pairing).
+   Sign in as the admin and create a room and bed under **Rooms & Beds**.
+   Use **Assign nurses** to select one or more nurses, then **Save assignments**.
+   Nurses can also join from the app with the bed's join code.
 4. **Gateway** —
    ```bash
    cd gateway
    source ../.venv/bin/activate        # the existing Python 3.14 venv is fine here
    pip install -r requirements.txt
-   cp .env.example .env                # paste a bed's device token, set SERIAL_PORT
+   test -f .env || cp .env.example .env  # set the serial port and enrollment configuration
    python gateway.py
    ```
-   Press a button on the device — the request appears live in the website and in
+   See [gateway setup](gateway/README.md) for first enrollment. On the dashboard, select
+   **Pair device** for an available Pi and **Connect** beside the intended bed. Wait for
+   **Connected**. On a dedicated test bed, press a button. The request appears in the website and in
    `GET /api/v1/beds/{id}/alerts`, and is pushed to that bed's nurses.
 5. **Flutter app** — see `app_flutter/README.md` (requires Flutter SDK). A nurse signs in,
    taps **Join bed**, and enters a bed's join code.

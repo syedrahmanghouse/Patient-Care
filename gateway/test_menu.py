@@ -112,6 +112,37 @@ class MenuTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.read_lines(1), [b"MSG:Hello ACK"])
         self.assertLess(len(gateway._display_text("x" * 500)), 92)
 
+    async def test_unpaired_taps_are_not_replayed_and_queued_taps_keep_their_bed(self):
+        sent = []
+        blocked = asyncio.Event()
+        pairing = gateway.Pairing()
+
+        async def server(request):
+            sent.append(request.headers["Authorization"])
+            await blocked.wait()
+            return httpx.Response(201, json={"id": "test"})
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(server), base_url="https://test.invalid"
+        ) as client:
+            task = asyncio.create_task(gateway.serial_loop(self.port, client, True, pairing))
+            try:
+                os.write(self.master, b"HELP\n")
+                self.assertEqual(await self.read_lines(1), [b"UNCONFIRMED:HELP"])
+                self.assertFalse(sent)
+                pairing.token = "first"
+                os.write(self.master, b"WATER\nMEDICINE\n")
+                await asyncio.sleep(0.08)
+                self.assertEqual(sent, ["Bearer first"])
+                pairing.token = "second"
+                blocked.set()
+                os.write(self.master, b"BATHROOM\n")
+                await self.read_lines(3)
+                self.assertEqual(sent, ["Bearer first", "Bearer first", "Bearer second"])
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
     async def test_retry_keeps_one_event_key_and_timestamp(self):
         sent = []
 

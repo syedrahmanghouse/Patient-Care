@@ -3,8 +3,8 @@
 # Install:
 #   sudo cp gateway/patient-care-gateway.service /etc/systemd/system/
 #   sudo systemctl daemon-reload
-# Enable + start ONLY AFTER you have pasted a DEVICE_TOKEN into gateway/.env
-# (the process exits immediately with code 2 if DEVICE_TOKEN is empty):
+# Start after provisioning the gateway with the site's enrollment settings.
+# The Pi remains available for pairing from the admin dashboard.
 #   sudo systemctl enable --now patient-care-gateway
 # Logs:
 #   journalctl -u patient-care-gateway -f

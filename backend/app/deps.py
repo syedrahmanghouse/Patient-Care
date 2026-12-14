@@ -54,6 +54,6 @@ async def current_device(
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "not a device token")
     device_id = payload.get("sub")
     device = await db.scalar(select(Device).where(Device.id == uuid.UUID(device_id)))
-    if not device:
+    if not device or not device.serial_id or device.serial_id != payload.get("serial"):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "device not found")
     return device

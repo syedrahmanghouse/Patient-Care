@@ -24,6 +24,8 @@ class WsHub:
     def __init__(self) -> None:
         self._beds: dict[str, set[WebSocket]] = defaultdict(set)
         self._dashboards: set[asyncio.Queue[dict[str, Any]]] = set()
+        self.pairing_lock = asyncio.Lock()
+        self._waiting: dict[uuid.UUID, WebSocket] = {}
         self._gateways: dict[str, WebSocket] = {}  # device_id → ws
         self._user_sockets: dict[uuid.UUID, dict[WebSocket, int]] = defaultdict(dict)
         self._revoked_before: dict[uuid.UUID, int] = {}
@@ -76,6 +78,13 @@ class WsHub:
 
     # ----- nurse bed feeds -----
 
+    async def remove_member(self, bed_id: uuid.UUID, user_id: uuid.UUID) -> None:
+        """Stop only this nurse's live feed for this specific bed."""
+        sockets = self._beds.get(str(bed_id), set()).intersection(self._user_sockets.get(user_id, {}))
+        for ws in sockets:
+            await self.leave_bed(bed_id, ws, user_id)
+            await self._close(ws, 4403)
+
     async def join_bed(self, bed_id: uuid.UUID, ws: WebSocket, user_id: uuid.UUID) -> None:
         async with self._lock:
             self._beds[str(bed_id)].add(ws)
@@ -83,7 +92,10 @@ class WsHub:
 
     async def leave_bed(self, bed_id: uuid.UUID, ws: WebSocket, user_id: uuid.UUID) -> None:
         async with self._lock:
-            self._beds.get(str(bed_id), set()).discard(ws)
+            members = self._beds.get(str(bed_id), set())
+            if ws not in members:
+                return
+            members.remove(ws)
             uid = str(user_id)
             if self._presence.get(uid):
                 self._presence[uid] -= 1
@@ -101,10 +113,8 @@ class WsHub:
             except Exception as e:  # noqa: BLE001
                 logger.info("bed ws dropped: %s", e)
                 dead.append(ws)
-        if dead:
-            async with self._lock:
-                for ws in dead:
-                    self._beds.get(str(bed_id), set()).discard(ws)
+        for ws in dead:
+            await self._close(ws, 1011)
 
     # ----- presence queries -----
 
@@ -115,6 +125,33 @@ class WsHub:
         return {uid for uid, n in self._presence.items() if n > 0}
 
     # ----- patient gateways -----
+
+    @staticmethod
+    async def _close(ws: WebSocket, code: int) -> None:
+        try:
+            await asyncio.wait_for(ws.close(code=code), timeout=2)
+        except (RuntimeError, OSError, WebSocketDisconnect, TimeoutError):
+            pass
+
+    def available_ids(self) -> set[uuid.UUID]:
+        return set(self._waiting)
+
+    async def wait_for_bed(self, gateway_id: uuid.UUID, ws: WebSocket) -> None:
+        previous = self._waiting.get(gateway_id)
+        self._waiting[gateway_id] = ws
+        if previous and previous is not ws:
+            await self._close(previous, 4010)
+
+    def stop_waiting(self, gateway_id: uuid.UUID, ws: WebSocket) -> None:
+        if self._waiting.get(gateway_id) is ws:
+            del self._waiting[gateway_id]
+
+    async def pairing_changed(self, *, gateway_id: uuid.UUID | None = None,
+                              device_id: uuid.UUID | None = None) -> None:
+        # Reauthenticate on a fresh socket so commands cannot cross pairings.
+        ws = self._waiting.pop(gateway_id, None) if gateway_id else self._gateways.pop(str(device_id), None)
+        if ws:
+            await self._close(ws, 4010)
 
     async def connect_gateway(self, device_id: uuid.UUID, ws: WebSocket) -> None:
         async with self._lock:

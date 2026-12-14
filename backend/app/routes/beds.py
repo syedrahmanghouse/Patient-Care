@@ -1,23 +1,25 @@
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.codes import new_join_code
 from app.db import get_db
 from app.deps import current_admin, current_user
-from app.models import Alert, Bed, BedMembership, Device, Role, Room, User
+from app.models import Alert, Bed, BedMembership, Device, Gateway, Reminder, Role, Room, User
 from app.schemas import (
     AlertOut,
     BedOut,
     DeviceCreateIn,
     DeviceTokenOut,
     JoinBedIn,
+    NurseChanges,
 )
 from app.security import make_device_token
 from app.serializers import build_bed_out
+from app.ws_manager import hub
 
 router = APIRouter(prefix="/beds", tags=["beds"])
 
@@ -69,11 +71,7 @@ async def join_bed(
     bed = await db.scalar(select(Bed).where(Bed.join_code == code))
     if not bed:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "invalid join code")
-    db.add(BedMembership(bed_id=bed.id, user_id=user.id))
-    try:
-        await db.commit()
-    except IntegrityError:
-        await db.rollback()  # already a member — idempotent
+    await _change_members(db, bed.id, NurseChanges(add={user.id}))
     return await build_bed_out(db, bed)
 
 
@@ -96,12 +94,47 @@ async def leave_bed(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(current_user),
 ) -> None:
-    await db.execute(
-        delete(BedMembership).where(
-            BedMembership.bed_id == bed_id, BedMembership.user_id == user.id
-        )
-    )
-    await db.commit()
+    await _change_members(db, bed_id, NurseChanges(remove={user.id}))
+
+
+async def _change_members(db: AsyncSession, bed_id: uuid.UUID, changes: NurseChanges) -> Bed:
+    bed = await db.scalar(select(Bed).where(Bed.id == bed_id).with_for_update())
+    if not bed:
+        raise HTTPException(404, "Bed not found.")
+    if changes.add & changes.remove:
+        raise HTTPException(422, "A nurse cannot be added and removed together.")
+    if changes.add:
+        nurses = set(await db.scalars(select(User.id).where(
+            User.id.in_(changes.add), User.role == Role.nurse
+        )))
+        if nurses != changes.add:
+            raise HTTPException(422, "Select existing nurse accounts only.")
+        assigned = set(await db.scalars(select(BedMembership.user_id).where(
+            BedMembership.bed_id == bed_id
+        )))
+        db.add_all(BedMembership(bed_id=bed_id, user_id=uid) for uid in nurses - assigned)
+    if changes.remove:
+        await db.execute(delete(BedMembership).where(
+            BedMembership.bed_id == bed_id, BedMembership.user_id.in_(changes.remove)
+        ))
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        raise HTTPException(409, "Assignments changed. Refresh and try again.") from exc
+    for uid in changes.remove:
+        await hub.remove_member(bed_id, uid)
+    return bed
+
+
+@router.post("/{bed_id}/nurses", response_model=BedOut)
+async def assign_nurses(
+    bed_id: uuid.UUID,
+    changes: NurseChanges,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(current_admin),
+) -> BedOut:
+    # Apply just the edits. Preserve any concurrent joins from the nurse app.
+    return await build_bed_out(db, await _change_members(db, bed_id, changes))
 
 
 @router.get("/{bed_id}/alerts", response_model=list[AlertOut])
@@ -162,9 +195,44 @@ async def delete_bed(
     db: AsyncSession = Depends(get_db),
     admin: User = Depends(current_admin),
 ) -> None:
-    bed = await _get_bed(db, bed_id)
-    await db.delete(bed)  # cascades to device + memberships + alerts
-    await db.commit()
+    async with hub.pairing_lock:
+        bed = await _get_bed(db, bed_id)
+        device_ids = list(await db.scalars(select(Device.id).where(Device.bed_id == bed_id)))
+        await db.delete(bed)
+        await db.commit()
+        for device_id in device_ids:
+            await hub.pairing_changed(device_id=device_id)
+
+
+async def _new_pairing(db: AsyncSession, bed_id: uuid.UUID, serial: str, name: str) -> Device:
+    bed = await db.scalar(select(Bed).where(Bed.id == bed_id).with_for_update())
+    if not bed:
+        raise HTTPException(404, "Bed not found.")
+    if await db.scalar(select(Device.id).where(Device.bed_id == bed_id, Device.serial_id.is_not(None))):
+        raise HTTPException(409, "This bed already has a device. Unpair it first.")
+    device = Device(serial_id=serial, name=name, bed_id=bed_id)
+    db.add(device)
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        raise HTTPException(409, "That device is already paired.") from exc
+    return device
+
+
+@router.post("/{bed_id}/gateways/{gateway_id}", response_model=BedOut)
+async def connect_pi(
+    bed_id: uuid.UUID,
+    gateway_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(current_admin),
+) -> BedOut:
+    async with hub.pairing_lock:
+        gateway = await db.get(Gateway, gateway_id)
+        if not gateway or gateway_id not in hub.available_ids():
+            raise HTTPException(409, "That Pi is offline or already paired. Choose an available Pi.")
+        await _new_pairing(db, bed_id, gateway.serial_id, "Raspberry Pi")
+        await hub.pairing_changed(gateway_id=gateway_id)
+    return await build_bed_out(db, await _get_bed(db, bed_id))
 
 
 @router.post("/{bed_id}/device", response_model=DeviceTokenOut, status_code=status.HTTP_201_CREATED)
@@ -174,17 +242,11 @@ async def pair_device(
     db: AsyncSession = Depends(get_db),
     admin: User = Depends(current_admin),
 ) -> DeviceTokenOut:
-    bed = await _get_bed(db, bed_id)
-    # A bed holds one device — replace any existing pairing.
-    await db.execute(delete(Device).where(Device.bed_id == bed.id))
-    device = Device(serial_id=payload.serial_id.strip(), name=payload.name or payload.serial_id, bed_id=bed.id)
-    db.add(device)
-    try:
-        await db.commit()
-    except IntegrityError as e:
-        await db.rollback()
-        raise HTTPException(status.HTTP_409_CONFLICT, "that serial id is already paired to another bed") from e
-    await db.refresh(device)
+    """Compatibility for older, manually provisioned gateways."""
+    async with hub.pairing_lock:
+        if await db.scalar(select(Gateway.id).where(Gateway.serial_id == payload.serial_id)):
+            raise HTTPException(409, "Select this Pi from available devices.")
+        device = await _new_pairing(db, bed_id, payload.serial_id, payload.name or payload.serial_id)
     return DeviceTokenOut(
         device_id=device.id,
         serial_id=device.serial_id,
@@ -195,9 +257,20 @@ async def pair_device(
 @router.delete("/{bed_id}/device", status_code=status.HTTP_204_NO_CONTENT)
 async def unpair_device(
     bed_id: uuid.UUID,
+    device_id: uuid.UUID | None = None,
     db: AsyncSession = Depends(get_db),
     admin: User = Depends(current_admin),
 ) -> None:
-    await _get_bed(db, bed_id)
-    await db.execute(delete(Device).where(Device.bed_id == bed_id))
-    await db.commit()
+    async with hub.pairing_lock:
+        await _get_bed(db, bed_id)
+        device = await db.scalar(select(Device).where(
+            Device.bed_id == bed_id, Device.serial_id.is_not(None)
+        ).with_for_update())
+        if device_id and (not device or device.id != device_id):
+            raise HTTPException(409, "This pairing has changed. Refresh and try again.")
+        if not device:
+            return
+        device.serial_id = None
+        await db.execute(update(Reminder).where(Reminder.device_id == device.id).values(cancelled=True))
+        await db.commit()
+        await hub.pairing_changed(device_id=device.id)

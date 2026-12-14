@@ -16,24 +16,35 @@ source ../.venv/bin/activate
 
 pip install -r requirements.txt
 
-cp .env.example .env
+test -f .env || cp .env.example .env
 # fill in:
-#   DEVICE_TOKEN  — from POST /api/v1/rooms/{room_id}/devices on the backend
+#   BACKEND_URL — HTTPS address of the deployment
+#   GATEWAY_SERIAL and GATEWAY_ENROLLMENT_KEY for new installations
 #   SERIAL_PORT   — `ls /dev/tty.usb*` (macOS) or `/dev/ttyUSB0` / `/dev/ttyACM0` (Linux)
 
 python gateway.py
 ```
 
-## Verifying M2
+## Enrollment and dashboard pairing
 
-1. Backend running (`cd backend && uvicorn app.main:app --reload`).
-2. Log in as admin → create room → pair device → copy the `token` returned.
-3. Paste that token into `gateway/.env` as `DEVICE_TOKEN`.
-4. `python gateway.py` — should print `Arduino reports ready` once the
-   Arduino sends `SYSTEM_STARTED`.
-5. Press the WATER button on the Arduino — gateway logs `reported WATER → <uuid>`.
-6. `GET /api/v1/rooms/{room_id}/alerts` returns the new alert.
-7. If `FIREBASE_CREDS_JSON` is set in the backend, registered FCM tokens get the push.
+An upgraded Pi can enroll with its existing signed `DEVICE_TOKEN`, even if
+the previous bed was removed. A new installation needs a unique
+`GATEWAY_SERIAL` and the site's random `GATEWAY_ENROLLMENT_KEY` of at least
+32 characters in the installer configuration. Set the same enrollment
+secret on the backend only while enrolling new hardware. Blank disables
+new site-key enrollments. Use HTTPS outside localhost.
+
+The gateway creates a private `.gateway-key` in this directory. Preserve it
+during upgrades and exclude it from cloned images. The backend remembers
+its hash and serial. After enrollment the original setup credential can
+be removed. Never share these credentials or use a nurse join code here.
+
+Once the USB device is ready the Pi authenticates over `/ws/pi`. An
+administrator selects **Pair device** on the dashboard or a bed card,
+then **Connect**. Verify **Connected** on the bed before use. While
+unpaired, taps are discarded. Unpairing cancels device reminders and
+preserves the bed's request history. The Pi becomes available again
+without a restart or editing files.
 
 ## Linux deployment notes
 

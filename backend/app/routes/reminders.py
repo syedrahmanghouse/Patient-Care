@@ -15,7 +15,7 @@ router = APIRouter(tags=["reminders"])
 
 async def _ensure_bed_member(db: AsyncSession, device_id: uuid.UUID, user: User) -> Device:
     device = await db.scalar(select(Device).where(Device.id == device_id))
-    if not device:
+    if not device or not device.serial_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "device not found")
     if user.role == Role.admin:
         return device

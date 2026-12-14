@@ -21,7 +21,7 @@ from app.ws_manager import hub
 
 
 async def build_bed_out(db: AsyncSession, bed: Bed, *, room_name: str | None = None) -> BedOut:
-    device = await db.scalar(select(Device).where(Device.bed_id == bed.id))
+    device = await db.scalar(select(Device).where(Device.bed_id == bed.id, Device.serial_id.is_not(None)))
     device_out = DeviceOut.model_validate(device) if device else None
     connected = hub.is_gateway_connected(device.id) if device else False
 

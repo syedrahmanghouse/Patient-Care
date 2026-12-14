@@ -73,8 +73,26 @@ class AccountSession(BaseModel):
 
 # ===== Devices =====
 
+class GatewayHello(BaseModel):
+    key: SecretStr = Field(min_length=40, max_length=128)
+    token: SecretStr = SecretStr("")
+    serial_id: str = Field(default="", max_length=64)
+    enrollment_key: SecretStr = SecretStr("")
+
+
+class GatewayOut(BaseModel):
+    id: uuid.UUID
+    serial_id: str
+    name: str
+    connected: bool
+    bed_id: uuid.UUID | None = None
+    bed_label: str | None = None
+    room_id: uuid.UUID | None = None
+    room_name: str | None = None
+
+
 class DeviceCreateIn(BaseModel):
-    serial_id: str = Field(min_length=3, max_length=64)
+    serial_id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=64)]
     name: str = Field(default="", max_length=120)
 
 
@@ -99,6 +117,12 @@ class BedNurseOut(BaseModel):
     email: EmailStr
     display_name: str
     online: bool = False
+
+
+class NurseChanges(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    add: set[uuid.UUID] = Field(default_factory=set, max_length=200)
+    remove: set[uuid.UUID] = Field(default_factory=set, max_length=200)
 
 
 class BedCreateIn(BaseModel):
@@ -242,7 +266,8 @@ class DashboardStatsOut(BaseModel):
     rooms: int
     beds: int
     active_beds: int          # beds with a paired device
-    connected_devices: int    # gateways with a live WebSocket
+    connected_devices: int    # paired gateways with a live WebSocket
+    available_devices: int    # live, enrolled Pis waiting for a bed
     nurses_total: int
     nurses_online: int
     pending_requests: int     # unacknowledged alerts

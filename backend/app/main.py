@@ -51,6 +51,10 @@ async def _bootstrap_admin() -> None:
 
 def prepare_schema(conn: Connection) -> None:
     Base.metadata.create_all(conn)
+    if conn.dialect.name == "postgresql":
+        serial = next(c for c in inspect(conn).get_columns("devices") if c["name"] == "serial_id")
+        if not serial["nullable"]:
+            conn.execute(text("ALTER TABLE devices ALTER COLUMN serial_id DROP NOT NULL"))
     # create_all skips existing tables. Keep tokens issued before the upgrade
     # valid until that specific user revokes them for the first time.
     if "session_version" not in {c["name"] for c in inspect(conn).get_columns("users")}:

@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     REFRESH_TOKEN_TTL_DAYS: int = 14
     WS_TICKET_TTL_SEC: int = 60
     DEVICE_TOKEN_TTL_DAYS: int = 365
+    GATEWAY_ENROLLMENT_KEY: str = ""
 
     FIREBASE_CREDS_JSON: str = ""
 

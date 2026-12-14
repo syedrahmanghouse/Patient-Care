@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import {
   ArrowLeft,
@@ -9,9 +9,13 @@ import {
   RefreshCw,
   Trash2,
   Unplug,
+  UserPlus,
 } from 'lucide-react'
 import { api } from '../api/client'
-import type { Bed, DeviceToken, RoomDetail as RoomDetailT } from '../api/types'
+import { usePolling } from '../api/usePolling'
+import AssignNurses from '../components/AssignNurses'
+import { PairOptions } from '../components/Devices'
+import type { Bed, Gateway, RoomDetail as RoomDetailT } from '../api/types'
 import {
   Avatar,
   Button,
@@ -26,12 +30,16 @@ import {
 
 function BedCard({
   bed,
+  available,
+  onAssign,
   onRegenerate,
   onPair,
   onUnpair,
   onDelete,
 }: {
   bed: Bed
+  available: Gateway[]
+  onAssign: (b: Bed) => void
   onRegenerate: (b: Bed) => void
   onPair: (b: Bed) => void
   onUnpair: (b: Bed) => void
@@ -47,12 +55,12 @@ function BedCard({
   }
 
   return (
-    <div className="card flex flex-col gap-4 p-5">
+    <div className="card flex min-w-0 flex-col gap-4 p-5">
       <div className="flex items-center justify-between">
         <div className="text-[17px] font-semibold">{bed.label}</div>
         {active ? (
-          <StatusPill tone="active" dot pulse={bed.connected}>
-            Active
+          <StatusPill tone={bed.connected ? 'active' : 'inactive'} dot pulse={bed.connected}>
+            Paired
           </StatusPill>
         ) : (
           <StatusPill tone="inactive" dot>
@@ -63,7 +71,7 @@ function BedCard({
 
       {/* Join code */}
       <div>
-        <Overline>Join code</Overline>
+        <Overline>Nurse join code</Overline>
         <div className="mt-1.5 flex items-center gap-2">
           <code className="rounded-lg border border-line bg-black/30 px-3 py-1.5 font-mono text-[15px] tracking-[0.06em] text-fg">
             {bed.join_code}
@@ -79,9 +87,9 @@ function BedCard({
 
       {/* Device */}
       <div>
-        <Overline>Connected device</Overline>
+        <Overline>Device</Overline>
         {bed.device ? (
-          <div className="mt-1.5 flex items-center gap-2.5 rounded-[10px] border border-line bg-card px-3 py-2">
+          <div className="mt-1.5 flex items-center gap-2 rounded-[10px] border border-line bg-card px-2 py-2">
             <Cpu size={16} className="text-fg2" />
             <div className="min-w-0 flex-1">
               <div className="truncate text-[13px] font-medium">{bed.device.name}</div>
@@ -100,8 +108,17 @@ function BedCard({
             </IconButton>
           </div>
         ) : (
-          <div className="mt-1.5 flex items-center justify-between rounded-[10px] border border-dashed border-line px-3 py-2">
-            <span className="text-[13px] text-muted">No device paired</span>
+          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-dashed border-line px-3 py-2">
+            {available.length ? (
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[13px] font-medium">
+                  {available.length === 1 ? available[0].name : `${available.length} devices`}
+                </div>
+                <div className="truncate text-[12px] text-activefg">
+                  {available.length === 1 && `${available[0].serial_id} · `}Available
+                </div>
+              </div>
+            ) : <span className="text-[13px] text-muted">No device paired</span>}
             <Button size="sm" onClick={() => onPair(bed)}>
               <Plus size={14} /> Pair device
             </Button>
@@ -111,19 +128,24 @@ function BedCard({
 
       {/* Nurses */}
       <div>
-        <Overline>Nurses on this bed</Overline>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Overline>Nurses on this bed</Overline>
+          <Button size="sm" onClick={() => onAssign(bed)}>
+            <UserPlus size={14} /> Assign nurses
+          </Button>
+        </div>
         {bed.nurses.length === 0 ? (
-          <div className="mt-1.5 text-[13px] text-muted">No nurse joined yet</div>
+          <div className="mt-1.5 text-[13px] text-muted">No nurses assigned</div>
         ) : (
           <div className="mt-2 flex flex-wrap gap-2">
             {bed.nurses.map((n) => (
               <div
                 key={n.id}
-                className="flex items-center gap-2 rounded-full border border-line bg-card py-1 pl-1 pr-3"
+                className="flex items-center max-w-full gap-2 rounded-full border border-line bg-card py-1 pl-1 pr-3"
                 title={n.email}
               >
                 <Avatar name={n.display_name || n.email} size={22} />
-                <span className="text-[12px] font-medium">{n.display_name || n.email}</span>
+                <span className="truncate text-[12px] font-medium">{n.display_name || n.email}</span>
                 {n.online && <span className="h-1.5 w-1.5 rounded-full bg-active" />}
               </div>
             ))}
@@ -142,32 +164,26 @@ function BedCard({
 
 export default function RoomDetail() {
   const { roomId } = useParams()
-  const [room, setRoom] = useState<RoomDetailT | null>(null)
-  const [loading, setLoading] = useState(true)
+  const { data: room, error: roomError, refresh: load } = usePolling<RoomDetailT>(`/rooms/${roomId}`)
+  const devices = usePolling<Gateway[]>('/dashboard/devices')
+  const available = devices.error ? [] : devices.data?.filter(d => !d.bed_id && d.connected) ?? []
 
   const [addingBed, setAddingBed] = useState(false)
   const [bedLabel, setBedLabel] = useState('')
   const [busy, setBusy] = useState(false)
 
   const [pairBed, setPairBed] = useState<Bed | null>(null)
-  const [serial, setSerial] = useState('')
-  const [devName, setDevName] = useState('')
-  const [token, setToken] = useState<DeviceToken | null>(null)
-  const [tokenCopied, setTokenCopied] = useState(false)
-
+  const [assignBed, setAssignBed] = useState<Bed | null>(null)
+  const [unpairBed, setUnpairBed] = useState<Bed | null>(null)
+  const [unpairError, setUnpairError] = useState('')
   const [deleteBed, setDeleteBed] = useState<Bed | null>(null)
 
-  async function load() {
-    try {
-      setRoom(await api.get<RoomDetailT>(`/rooms/${roomId}`))
-    } finally {
-      setLoading(false)
-    }
-  }
-  useEffect(() => {
+  function refreshPairings() {
+    setPairBed(null)
+    setUnpairBed(null)
     void load()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [roomId])
+    void devices.refresh()
+  }
 
   async function addBed(e: FormEvent) {
     e.preventDefault()
@@ -187,37 +203,24 @@ export default function RoomDetail() {
     await load()
   }
 
-  async function submitPair(e: FormEvent) {
-    e.preventDefault()
-    if (!pairBed || !serial.trim()) return
+  async function unpair() {
+    if (!unpairBed?.device) return
     setBusy(true)
     try {
-      const result = await api.post<DeviceToken>(`/beds/${pairBed.id}/device`, {
-        serial_id: serial.trim(),
-        name: devName.trim(),
-      })
-      setPairBed(null)
-      setSerial('')
-      setDevName('')
-      setToken(result)
-      await load()
-    } catch {
-      /* surfaced inline below if needed */
+      await api.del(`/beds/${unpairBed.id}/device?device_id=${unpairBed.device.id}`)
+      refreshPairings()
+    } catch (e) {
+      setUnpairError(e instanceof Error ? e.message : 'Could not unpair this device.')
     } finally {
       setBusy(false)
     }
-  }
-
-  async function unpair(b: Bed) {
-    await api.del(`/beds/${b.id}/device`)
-    await load()
   }
 
   async function confirmDelete() {
     if (!deleteBed) return
     await api.del(`/beds/${deleteBed.id}`)
     setDeleteBed(null)
-    await load()
+    refreshPairings()
   }
 
   return (
@@ -235,10 +238,15 @@ export default function RoomDetail() {
         </Button>
       </div>
 
-      {loading ? (
+      {(roomError || devices.error) && (
+        <p role="alert" className="text-sm text-warn">
+          {roomError ? 'Room details' : 'Device status'} could not be refreshed. Retrying…
+        </p>
+      )}
+      {!room && !roomError ? (
         <Loading />
       ) : !room ? (
-        <p className="text-muted">Room not found.</p>
+        <Button onClick={() => void load()}>Retry</Button>
       ) : room.beds.length === 0 ? (
         <div className="card p-10 text-center">
           <p className="font-semibold">No beds in {room.name}</p>
@@ -250,14 +258,16 @@ export default function RoomDetail() {
           </div>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 min-[1360px]:grid-cols-3">
           {room.beds.map((b) => (
             <BedCard
               key={b.id}
               bed={b}
+              available={available}
+              onAssign={setAssignBed}
               onRegenerate={regenerate}
               onPair={setPairBed}
-              onUnpair={unpair}
+              onUnpair={b => { setUnpairError(''); setUnpairBed(b) }}
               onDelete={setDeleteBed}
             />
           ))}
@@ -293,66 +303,46 @@ export default function RoomDetail() {
         </form>
       </Modal>
 
-      {/* Pair device */}
-      <Modal
-        open={!!pairBed}
-        onClose={() => setPairBed(null)}
-        title={`Pair device — ${pairBed?.label ?? ''}`}
+      {pairBed && (
+        <Modal open onClose={() => setPairBed(null)} title={`Pair device · ${pairBed.label}`}>
+          {available.length ? (
+            <PairOptions
+              choose="device"
+              pairs={available.map(device => ({ bed: pairBed, device }))}
+              onPaired={refreshPairings}
+            />
+          ) : (
+            <div className="space-y-4">
+              <p className="text-sm text-fg2">
+                {devices.error ? 'Unable to check devices.' :
+                  'Waiting for an available Pi. Check its power, network and USB connection. Paired devices are listed on the dashboard.'}
+              </p>
+              <Button size="sm" onClick={() => void devices.refresh()}>
+                <RefreshCw size={14} /> Refresh
+              </Button>
+            </div>
+          )}
+        </Modal>
+      )}
+
+      <Modal open={!!unpairBed} onClose={() => setUnpairBed(null)} title="Unpair device?"
         footer={
           <>
-            <Button variant="ghost" onClick={() => setPairBed(null)}>
-              Cancel
-            </Button>
-            <Button variant="primary" onClick={submitPair} disabled={busy || !serial.trim()}>
-              Pair Device
-            </Button>
+            <Button variant="ghost" disabled={busy} onClick={() => setUnpairBed(null)}>Cancel</Button>
+            <Button variant="danger" disabled={busy} onClick={unpair}>Unpair</Button>
           </>
-        }
-      >
-        <form onSubmit={submitPair} className="space-y-4">
-          <Field label="Device serial ID">
-            <Input
-              value={serial}
-              onChange={(e) => setSerial(e.target.value)}
-              placeholder="e.g. PCS-201"
-              autoFocus
-            />
-          </Field>
-          <Field label="Display name (optional)">
-            <Input
-              value={devName}
-              onChange={(e) => setDevName(e.target.value)}
-              placeholder="e.g. Bed 1 Call Device"
-            />
-          </Field>
-        </form>
+        }>
+        <p className="text-sm text-fg2">
+          {unpairBed?.device?.serial_id} will stop sending requests to {unpairBed?.label}.
+          Pending device reminders will be cancelled. Request history will stay with this bed.
+        </p>
+        {unpairError && <p role="alert" className="mt-2 text-sm text-danger">{unpairError}</p>}
       </Modal>
 
-      {/* Device token result */}
-      <Modal open={!!token} onClose={() => setToken(null)} title="Device paired">
-        <p className="text-sm text-muted">
-          Copy this device token into the gateway's <span className="font-mono text-fg2">.env</span> as{' '}
-          <span className="font-mono text-fg2">DEVICE_TOKEN</span>. It won't be shown again.
-        </p>
-        <div className="mt-3 flex items-start gap-2 rounded-[10px] border border-line bg-black/30 p-3">
-          <code className="min-w-0 flex-1 break-all font-mono text-[12px] text-fg2">{token?.token}</code>
-          <IconButton
-            onClick={() => {
-              if (token) void navigator.clipboard.writeText(token.token)
-              setTokenCopied(true)
-              setTimeout(() => setTokenCopied(false), 1500)
-            }}
-            title="Copy token"
-          >
-            {tokenCopied ? <Check size={16} className="text-active" /> : <Copy size={16} />}
-          </IconButton>
-        </div>
-        <div className="mt-6 flex justify-end">
-          <Button variant="primary" onClick={() => setToken(null)}>
-            Done
-          </Button>
-        </div>
-      </Modal>
+      {assignBed && (
+        <AssignNurses bed={assignBed} onClose={() => setAssignBed(null)}
+          onSaved={() => { setAssignBed(null); void load() }} />
+      )}
 
       {/* Delete bed */}
       <Modal

@@ -89,13 +89,19 @@ export interface DashboardStats {
   beds: number
   active_beds: number
   connected_devices: number
+  available_devices: number
   nurses_total: number
   nurses_online: number
   pending_requests: number
 }
 
-export interface DeviceToken {
-  device_id: string
+export interface Gateway {
+  id: string
+  name: string
   serial_id: string
-  token: string
+  connected: boolean
+  bed_id: string | null
+  bed_label: string | null
+  room_id: string | null
+  room_name: string | null
 }

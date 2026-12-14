@@ -17,6 +17,7 @@ firebase-*.json
 key.properties
 *.keystore
 *.jks
+gateway/.gateway-key
 *.pem
 *.p8
 *.p12

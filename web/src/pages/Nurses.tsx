@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom'
 import { useEffect, useState, type FormEvent } from 'react'
 import { Plus, Search, Trash2, Users } from 'lucide-react'
 import { api } from '../api/client'
@@ -12,21 +13,6 @@ import {
   Modal,
   StatusPill,
 } from '../components/ui'
-
-function Assignment({ nurse }: { nurse: Nurse }) {
-  if (nurse.assignments.length === 0) return <span className="text-faint">—</span>
-  const a = nurse.assignments[0]
-  return (
-    <span>
-      {a.room_name}
-      {nurse.assignments.length > 1 && (
-        <span className="ml-1.5 rounded-full bg-white/8 px-1.5 py-0.5 text-[11px] text-muted">
-          +{nurse.assignments.length - 1}
-        </span>
-      )}
-    </span>
-  )
-}
 
 export default function Nurses() {
   const [nurses, setNurses] = useState<Nurse[]>([])
@@ -122,8 +108,7 @@ export default function Nurses() {
                 <tr className="border-b border-line text-[11px] uppercase tracking-[0.08em] text-muted">
                   <th className="px-5 py-3 font-semibold">Nurse</th>
                   <th className="px-5 py-3 font-semibold">Email</th>
-                  <th className="px-5 py-3 font-semibold">Assigned Room</th>
-                  <th className="px-5 py-3 font-semibold">Serving Bed</th>
+                  <th className="px-5 py-3 font-semibold">Assigned beds</th>
                   <th className="px-5 py-3 font-semibold">Status</th>
                   <th className="px-5 py-3 font-semibold"></th>
                 </tr>
@@ -139,10 +124,11 @@ export default function Nurses() {
                     </td>
                     <td className="px-5 py-3 text-fg2">{n.email}</td>
                     <td className="px-5 py-3 text-fg2">
-                      <Assignment nurse={n} />
-                    </td>
-                    <td className="px-5 py-3 text-fg2">
-                      {n.assignments[0]?.bed_label ?? <span className="text-faint">—</span>}
+                      {n.assignments.length ? n.assignments.map(a => (
+                        <Link key={a.bed_id} to={`/app/rooms/${a.room_id}`} className="block hover:underline">
+                          {a.room_name} · {a.bed_label}
+                        </Link>
+                      )) : <span className="text-muted">Unassigned</span>}
                     </td>
                     <td className="px-5 py-3">
                       {n.online ? (

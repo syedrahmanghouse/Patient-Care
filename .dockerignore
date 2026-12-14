@@ -16,6 +16,7 @@ test.py
 *.log
 .env
 **/.env
+**/.gateway-key
 !.env.example
 *.md
 !README.md

@@ -17,7 +17,7 @@ POLL_INTERVAL_SEC = 15
 async def _fire_one(reminder: Reminder) -> None:
     async with SessionLocal() as db:
         device = await db.scalar(select(Device).where(Device.id == reminder.device_id))
-        if not device:
+        if not device or not device.serial_id:
             return
         nurse_ids = list(
             await db.scalars(

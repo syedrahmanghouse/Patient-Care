@@ -31,6 +31,8 @@ def _resolve_serial_port(configured: str) -> str:
 class Config:
     backend_url: str = os.getenv("BACKEND_URL", "http://localhost:8000").rstrip("/")
     device_token: str = os.getenv("DEVICE_TOKEN", "")
+    gateway_serial: str = os.getenv("GATEWAY_SERIAL", "")
+    enrollment_key: str = os.getenv("GATEWAY_ENROLLMENT_KEY", "")
     serial_port: str = _resolve_serial_port(os.getenv("SERIAL_PORT", ""))
     menu_port: str = os.getenv("MENU_PORT", "")
     uno_usb_serial: str = os.getenv("UNO_USB_SERIAL", "")

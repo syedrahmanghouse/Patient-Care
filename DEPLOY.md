@@ -20,21 +20,11 @@ HTTPS/WSS for the subdomain you pointed at the server.
 
 ---
 
-## ✅ Already done on this Raspberry Pi (gateway side)
+## Raspberry Pi gateway
 
-- Created `gateway/.venv` (Python 3.13.5) and installed `gateway/requirements.txt`
-  (pyserial, httpx, websockets, python-dotenv).
-- Installed `espeak` (optional local voice).
-- Wrote `gateway/.env`:
-  - `BACKEND_URL=https://ptcare.welocalhost.com`
-  - `SERIAL_PORT=/dev/ttyACM0`  (Arduino is plugged in; `pi` is already in the `dialout` group)
-  - `DEVICE_TOKEN=`  ← **blank until you pair a bed (Phase 6)**
-- Installed the systemd unit `/etc/systemd/system/patient-care-gateway.service`
-  (from `gateway/patient-care-gateway.service`). It is **installed but NOT enabled** — the
-  gateway exits immediately while `DEVICE_TOKEN` is blank, so we start it after pairing.
-
-Verified: config loads, all imports work, and the WS URL builds as
-`wss://ptcare.welocalhost.com/ws/gateway?token=…`.
+The gateway connects outbound to the same HTTPS host as the dashboard. Keep
+the installed USB selection and existing credentials during upgrades. The Pi
+can start before a bed is assigned. See [gateway enrollment](gateway/README.md).
 
 ---
 
@@ -135,19 +125,17 @@ Open `https://ptcare.welocalhost.com` → the admin dashboard should load; log i
 
 ---
 
-## Phase 3 — Gateway on the Pi  (mostly done — finished in Phase 6)
+## Phase 3 — Gateway on the Pi
 
-Everything is installed (see "Already done" above). The gateway is **started in Phase 6**, right
-after you pair a bed and obtain the device token. To dry-run it manually before enabling the
-service (optional), once you have a token in `gateway/.env`:
+Deploy the backend first. For new installations use a unique `GATEWAY_SERIAL`
+and a random `GATEWAY_ENROLLMENT_KEY` of at least 32 characters provisioned
+on both the installer and backend. Disable the enrollment key when finished.
+Existing installations enroll automatically with their signed device token.
+Keep each Pi's private `.gateway-key` across updates.
 
-```bash
-/home/pi/Downloads/Patient-Care-main/gateway/.venv/bin/python \
-  /home/pi/Downloads/Patient-Care-main/gateway/gateway.py
-```
-
-The Arduino sketch only has to print `WATER` / `MEDICINE` / `HELP` / `BATHROOM`
-(newline-terminated) over serial on a button tap — that's the contract `gateway.py:29` expects.
+Enable the [gateway service](gateway/patient-care-gateway.service) with its
+working directory and Python path set to the actual installation. The
+service opens the Arduino and authenticates over `/ws/pi` before pairing.
 
 ---
 
@@ -195,21 +183,17 @@ flutter build apk --release --dart-define=BACKEND_URL=https://ptcare.welocalhost
 
 ---
 
-## Phase 6 — Pair the device + end-to-end test
+## Phase 6 — Pair devices and assign nurses
 
-1. **Admin site** `https://ptcare.welocalhost.com` → **Rooms & Beds**:
-   create a Room → create **Bed 1** → **Pair device** → copy the **device token**.
-2. On the **Pi**, put that token into `gateway/.env` (`DEVICE_TOKEN=…`), then start the service:
-   ```bash
-   # edit DEVICE_TOKEN=... in /home/pi/Downloads/Patient-Care-main/gateway/.env
-   sudo systemctl enable --now patient-care-gateway
-   journalctl -u patient-care-gateway -f      # expect: "backend health OK" then "WS connected"
-   ```
-   The bed flips to **Active** in the admin site once the gateway's WS connects.
-3. Copy **Bed 1's join code** from the admin site.
-4. **Nurse app** → **Join bed** → enter Bed 1's join code.
-5. Tap **Water** on the Arduino → expect **both**: an **FCM push** on the nurse phone **and** the
-   in-app **live feed** updates over WebSocket (wired in `backend/app/routes/gateway.py:50-75`).
+1. In **Rooms & Beds**, create a room and a bed. On the bed choose **Pair device**,
+   verify the Pi serial, and click **Connect**. Alternatively start from **Devices**
+   on the dashboard and select a free bed.
+2. Confirm the bed shows **Connected**. An offline paired Pi remains assigned.
+   Unpairing releases the Pi, cancels device reminders and preserves existing requests.
+3. Choose **Assign nurses**, check the desired names and save. The nurse app
+   uses the same memberships as joining by code. Refresh the bed list in the app.
+4. Use a dedicated test bed and test nurse to verify a button press, delivery,
+   and acknowledgement before relying on notifications.
 
 ---
 

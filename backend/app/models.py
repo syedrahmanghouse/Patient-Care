@@ -79,8 +79,7 @@ class Bed(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     room: Mapped[Room] = relationship(back_populates="beds")
-    # A bed has at most one active device; modelled as a collection for clean
-    # re-pairing (delete old, add new) without violating a 1:1 constraint.
+    # At most one current pairing plus any released pairings with alert history.
     devices: Mapped[list["Device"]] = relationship(
         back_populates="bed", cascade="all, delete-orphan"
     )
@@ -89,11 +88,22 @@ class Bed(Base):
     )
 
 
+class Gateway(Base):
+    """An enrolled Pi keeps its identity even when its bed is removed."""
+    __tablename__ = "gateways"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    serial_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    key_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+
+
 class Device(Base):
     __tablename__ = "devices"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
-    serial_id: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    # One row per pairing. Releasing the serial revokes that pairing while
+    # retaining the bed and device IDs for existing alerts and messages.
+    serial_id: Mapped[str | None] = mapped_column(String(64), unique=True, index=True)
     name: Mapped[str] = mapped_column(String(120), nullable=False, default="")
     bed_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("beds.id", ondelete="CASCADE"), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

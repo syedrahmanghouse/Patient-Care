@@ -42,6 +42,7 @@ services:
     environment:
       # Must use the asyncpg driver and the `postgres` service hostname.
       DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://postgres:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-patient_care}}
+      GATEWAY_ENROLLMENT_KEY: ${GATEWAY_ENROLLMENT_KEY:-}
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
       BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-admin@patient.care}
       BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:?set BOOTSTRAP_ADMIN_PASSWORD in .env}

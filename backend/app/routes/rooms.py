@@ -11,6 +11,7 @@ from app.deps import current_admin
 from app.models import Bed, Device, Room, User
 from app.schemas import BedCreateIn, BedOut, RoomCreateIn, RoomDetailOut, RoomOut
 from app.serializers import build_bed_out
+from app.ws_manager import hub
 
 router = APIRouter(prefix="/rooms", tags=["rooms"])
 
@@ -22,7 +23,7 @@ async def _room_out(db: AsyncSession, room: Room) -> RoomOut:
             select(func.count(func.distinct(Device.bed_id)))
             .select_from(Bed)
             .join(Device, Device.bed_id == Bed.id)
-            .where(Bed.room_id == room.id)
+            .where(Bed.room_id == room.id, Device.serial_id.is_not(None))
         )
         or 0
     )
@@ -85,8 +86,14 @@ async def delete_room(
     room = await db.scalar(select(Room).where(Room.id == room_id))
     if not room:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "room not found")
-    await db.delete(room)  # cascades to beds → devices / memberships
-    await db.commit()
+    async with hub.pairing_lock:
+        device_ids = list(await db.scalars(
+            select(Device.id).join(Bed).where(Bed.room_id == room_id, Device.serial_id.is_not(None))
+        ))
+        await db.delete(room)
+        await db.commit()
+        for device_id in device_ids:
+            await hub.pairing_changed(device_id=device_id)
 
 
 @router.post("/{room_id}/beds", response_model=BedOut, status_code=status.HTTP_201_CREATED)
