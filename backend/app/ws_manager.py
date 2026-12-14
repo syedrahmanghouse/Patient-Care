@@ -4,7 +4,7 @@ import uuid
 from collections import defaultdict
 from typing import Any
 
-from fastapi import WebSocket
+from fastapi import WebSocket, WebSocketDisconnect
 
 logger = logging.getLogger(__name__)
 
@@ -25,8 +25,36 @@ class WsHub:
         self._beds: dict[str, set[WebSocket]] = defaultdict(set)
         self._dashboards: set[asyncio.Queue[dict[str, Any]]] = set()
         self._gateways: dict[str, WebSocket] = {}  # device_id → ws
+        self._user_sockets: dict[uuid.UUID, dict[WebSocket, int]] = defaultdict(dict)
+        self._revoked_before: dict[uuid.UUID, int] = {}
         self._presence: dict[str, int] = defaultdict(int)  # user_id → open socket count
         self._lock = asyncio.Lock()
+
+    def track_user(self, user_id: uuid.UUID, version: int, ws: WebSocket) -> bool:
+        # A logout can commit between the database check and socket registration.
+        if version < self._revoked_before.get(user_id, 0):
+            return False
+        self._user_sockets[user_id][ws] = version
+        return True
+
+    def untrack_user(self, user_id: uuid.UUID, ws: WebSocket) -> None:
+        sockets = self._user_sockets.get(user_id)
+        if sockets is not None:
+            sockets.pop(ws, None)
+            if not sockets:
+                del self._user_sockets[user_id]
+
+    async def revoke_user(self, user_id: uuid.UUID, version: int) -> None:
+        self._revoked_before[user_id] = max(version, self._revoked_before.get(user_id, 0))
+        stale = [ws for ws, v in self._user_sockets.get(user_id, {}).items() if v < version]
+
+        async def close(ws: WebSocket) -> None:
+            try:
+                await asyncio.wait_for(ws.close(code=4401, reason="Session ended"), timeout=2)
+            except (RuntimeError, WebSocketDisconnect, TimeoutError, OSError):
+                pass
+
+        await asyncio.gather(*(close(ws) for ws in stale))
 
     def subscribe_dashboard(self) -> asyncio.Queue[dict[str, Any]]:
         updates: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=64)

@@ -31,9 +31,13 @@ async def dashboard_ws(websocket: WebSocket) -> None:
         return
 
     async with SessionLocal() as db:
-        role = await db.scalar(select(User.role).where(User.id == user_id))
-    if role != Role.admin:
+        user = await db.scalar(select(User).where(User.id == user_id))
+    version = payload.get("ver", 0)
+    if not user or user.role != Role.admin or user.session_version != version:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+    if not hub.track_user(user_id, version, websocket):
+        await websocket.close(code=4401)
         return
 
     updates = hub.subscribe_dashboard()
@@ -54,9 +58,10 @@ async def dashboard_ws(websocket: WebSocket) -> None:
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in done:
             task.result()
-    except (WebSocketDisconnect, TimeoutError, OSError):
+    except (WebSocketDisconnect, TimeoutError, OSError, RuntimeError):
         pass
     finally:
+        hub.untrack_user(user_id, websocket)
         hub.unsubscribe_dashboard(updates)
         for task in tasks:
             task.cancel()
@@ -91,11 +96,15 @@ async def bed_ws(websocket: WebSocket, bed_id: uuid.UUID) -> None:
                     )
                 )
             )
-    if not allowed:
+    version = payload.get("ver", 0)
+    if not allowed or not user or user.session_version != version:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="not a bed member")
         return
 
     await websocket.accept()
+    if not hub.track_user(user_id, version, websocket):
+        await websocket.close(code=4401)
+        return
     await hub.join_bed(bed_id, websocket, user_id)
     try:
         while True:
@@ -103,6 +112,7 @@ async def bed_ws(websocket: WebSocket, bed_id: uuid.UUID) -> None:
     except WebSocketDisconnect:
         pass
     finally:
+        hub.untrack_user(user_id, websocket)
         await hub.leave_bed(bed_id, websocket, user_id)
 
 

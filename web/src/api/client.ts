@@ -1,5 +1,6 @@
 const ACCESS = 'pc.access'
 const REFRESH = 'pc.refresh'
+export const SESSION_ENDED = 'pc:session-ended'
 
 export function getToken(): string | null {
   return localStorage.getItem(ACCESS)
@@ -11,6 +12,7 @@ export function setTokens(access: string, refresh: string) {
 export function clearTokens() {
   localStorage.removeItem(ACCESS)
   localStorage.removeItem(REFRESH)
+  window.dispatchEvent(new Event(SESSION_ENDED))
 }
 
 export class ApiError extends Error {
@@ -23,17 +25,21 @@ export class ApiError extends Error {
 
 async function refresh(): Promise<boolean> {
   const rt = localStorage.getItem(REFRESH)
-  if (!rt) return false
+  if (!rt) {
+    clearTokens()
+    return false
+  }
   const r = await fetch('/api/v1/auth/refresh', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ refresh_token: rt }),
   })
   if (!r.ok) {
-    clearTokens()
+    if (r.status === 401 && localStorage.getItem(REFRESH) === rt) clearTokens()
     return false
   }
   const d = await r.json()
+  if (localStorage.getItem(REFRESH) !== rt) return false
   setTokens(d.access_token, d.refresh_token)
   return true
 }
@@ -48,9 +54,8 @@ async function request<T>(method: string, path: string, body?: unknown, retry = 
     opts.body = JSON.stringify(body)
   }
   const res = await fetch(`/api/v1${path}`, opts)
-  if (res.status === 401 && retry) {
+  if (res.status === 401 && retry && tok && tok === getToken() && path !== '/auth/login') {
     if (await refresh()) return request<T>(method, path, body, false)
-    clearTokens()
   }
   if (!res.ok) {
     let msg: string = res.statusText

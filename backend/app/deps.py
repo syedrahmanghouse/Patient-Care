@@ -28,8 +28,8 @@ async def current_user(
     if not user_id:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "no subject")
     user = await db.scalar(select(User).where(User.id == uuid.UUID(user_id)))
-    if not user:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "user not found")
+    if not user or user.session_version != payload.get("ver", 0):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Session expired. Sign in again.")
     return user
 
 

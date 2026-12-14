@@ -1,8 +1,9 @@
-import type { ReactNode } from 'react'
+import { Fragment, type ReactNode } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { useAuth } from './auth/AuthContext'
 import Layout from './components/Layout'
 import { Spinner } from './components/ui'
+import AccountSettings from './pages/AccountSettings'
 import Dashboard from './pages/Dashboard'
 import Landing from './pages/Landing'
 import Login from './pages/Login'
@@ -20,7 +21,7 @@ function RequireAuth({ children }: { children: ReactNode }) {
       </div>
     )
   if (!user) return <Navigate to="/login" replace />
-  return <>{children}</>
+  return <Fragment key={user.id}>{children}</Fragment>
 }
 
 export default function App() {
@@ -41,6 +42,7 @@ export default function App() {
         <Route path="rooms/:roomId" element={<RoomDetail />} />
         <Route path="nurses" element={<Nurses />} />
         <Route path="requests" element={<Requests />} />
+        <Route path="settings" element={<AccountSettings />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

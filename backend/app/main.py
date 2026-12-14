@@ -7,7 +7,8 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import select
+from sqlalchemy import inspect, select, text
+from sqlalchemy.engine import Connection
 
 from app import reminder_poller
 from app.config import get_settings
@@ -48,11 +49,19 @@ async def _bootstrap_admin() -> None:
         await db.commit()
 
 
+def prepare_schema(conn: Connection) -> None:
+    Base.metadata.create_all(conn)
+    # create_all skips existing tables. Keep tokens issued before the upgrade
+    # valid until that specific user revokes them for the first time.
+    if "session_version" not in {c["name"] for c in inspect(conn).get_columns("users")}:
+        guard = "IF NOT EXISTS " if conn.dialect.name == "postgresql" else ""
+        conn.execute(text(f"ALTER TABLE users ADD COLUMN {guard}session_version INTEGER NOT NULL DEFAULT 0"))
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # During early dev we create tables directly; Alembic is for prod migrations.
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(prepare_schema)
     await _bootstrap_admin()
     poller_task = asyncio.create_task(reminder_poller.run())
     try:

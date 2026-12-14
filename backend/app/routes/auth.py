@@ -1,16 +1,22 @@
+import asyncio
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordRequestForm
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
 from app.deps import current_admin, current_user
-from app.models import Role, User
+from app.models import FcmToken, Role, User
+from app.ws_manager import hub
 from app.schemas import (
+    AccountSession,
+    EmailUpdate,
     LoginIn,
+    PasswordUpdate,
+    ProfileUpdate,
     RefreshIn,
     RegisterIn,
     TokenPair,
@@ -29,6 +35,100 @@ from app.config import get_settings
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 settings = get_settings()
+
+
+def _tokens(user: User) -> TokenPair:
+    return TokenPair(
+        access_token=make_access_token(user.id, user.role.value, user.session_version),
+        refresh_token=make_refresh_token(user.id, user.session_version),
+    )
+
+
+async def _require_password(user: User, password: str) -> None:
+    if not password or not await asyncio.to_thread(verify_password, password, user.password_hash):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Current password is incorrect.")
+
+
+async def _revoke_sessions(db: AsyncSession, user: User, **changes: str) -> User:
+    # A concurrent refresh or credential edit must not resurrect a revoked login.
+    try:
+        updated = await db.scalar(
+            update(User)
+            .where(User.id == user.id, User.session_version == user.session_version)
+            .values(session_version=User.session_version + 1, **changes)
+            .returning(User)
+            .execution_options(populate_existing=True)
+        )
+        if not updated:
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Session expired. Sign in again.")
+        await db.execute(delete(FcmToken).where(FcmToken.user_id == updated.id))
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        if "email" in changes:
+            raise HTTPException(status.HTTP_409_CONFLICT, "That email is already in use.") from exc
+        raise
+    await hub.revoke_user(updated.id, updated.session_version)
+    return updated
+
+
+@router.post("/profile", response_model=UserOut)
+async def update_profile(
+    payload: ProfileUpdate,
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_db),
+) -> User:
+    updated = await db.scalar(
+        update(User)
+        .where(User.id == user.id, User.session_version == user.session_version)
+        .values(display_name=payload.display_name)
+        .returning(User)
+        .execution_options(populate_existing=True)
+    )
+    if not updated:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Session expired. Sign in again.")
+    await db.commit()
+    return updated
+
+
+@router.post("/email", response_model=AccountSession)
+async def change_email(
+    payload: EmailUpdate,
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_db),
+) -> AccountSession:
+    await _require_password(user, payload.current_password.get_secret_value())
+    email = payload.email.lower()
+    if email == user.email.lower():
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Enter a different email address.")
+    updated = await _revoke_sessions(db, user, email=email)
+    return AccountSession(user=UserOut.model_validate(updated), tokens=_tokens(updated))
+
+
+@router.post("/password", response_model=AccountSession)
+async def change_password(
+    payload: PasswordUpdate,
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_db),
+) -> AccountSession:
+    current = payload.current_password.get_secret_value()
+    password = payload.new_password.get_secret_value()
+    if len(password) < 12 or len(password.encode("utf-8")) > 72 or not password.strip() or "\x00" in password:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Use at least 12 characters and at most 72 UTF-8 bytes.")
+    await _require_password(user, current)
+    if current == password:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Choose a different password.")
+    encoded = await asyncio.to_thread(hash_password, password)
+    updated = await _revoke_sessions(db, user, password_hash=encoded)
+    return AccountSession(user=UserOut.model_validate(updated), tokens=_tokens(updated))
+
+
+@router.post("/logout-all", status_code=status.HTTP_204_NO_CONTENT)
+async def logout_all(
+    user: User = Depends(current_user),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    await _revoke_sessions(db, user)
 
 
 @router.post("/register", response_model=UserOut, status_code=status.HTTP_201_CREATED)
@@ -57,12 +157,9 @@ async def register(
 @router.post("/login", response_model=TokenPair)
 async def login(payload: LoginIn, db: AsyncSession = Depends(get_db)) -> TokenPair:
     user = await db.scalar(select(User).where(User.email == payload.email.lower()))
-    if not user or not verify_password(payload.password, user.password_hash):
+    if not user or not await asyncio.to_thread(verify_password, payload.password, user.password_hash):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid credentials")
-    return TokenPair(
-        access_token=make_access_token(user.id, user.role.value),
-        refresh_token=make_refresh_token(user.id),
-    )
+    return _tokens(user)
 
 
 # Form-encoded token endpoint so the Swagger UI "Authorize" button works.
@@ -73,12 +170,9 @@ async def token(
     db: AsyncSession = Depends(get_db),
 ) -> TokenPair:
     user = await db.scalar(select(User).where(User.email == form.username.lower()))
-    if not user or not verify_password(form.password, user.password_hash):
+    if not user or not await asyncio.to_thread(verify_password, form.password, user.password_hash):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid credentials")
-    return TokenPair(
-        access_token=make_access_token(user.id, user.role.value),
-        refresh_token=make_refresh_token(user.id),
-    )
+    return _tokens(user)
 
 
 @router.post("/refresh", response_model=TokenPair)
@@ -90,17 +184,14 @@ async def refresh(payload: RefreshIn, db: AsyncSession = Depends(get_db)) -> Tok
     if data.get("typ") != "refresh":
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "not a refresh token")
     user = await db.scalar(select(User).where(User.id == uuid.UUID(data["sub"])))
-    if not user:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "user not found")
-    return TokenPair(
-        access_token=make_access_token(user.id, user.role.value),
-        refresh_token=make_refresh_token(user.id),
-    )
+    if not user or user.session_version != data.get("ver", 0):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Session expired. Sign in again.")
+    return _tokens(user)
 
 
 @router.post("/ws-ticket", response_model=WsTicket)
 async def ws_ticket(user: User = Depends(current_user)) -> WsTicket:
-    return WsTicket(token=make_ws_ticket(user.id), expires_in=settings.WS_TICKET_TTL_SEC)
+    return WsTicket(token=make_ws_ticket(user.id, user.session_version), expires_in=settings.WS_TICKET_TTL_SEC)
 
 
 @router.get("/me", response_model=UserOut)

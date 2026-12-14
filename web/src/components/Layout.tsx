@@ -7,6 +7,7 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  Settings,
   Users,
 } from 'lucide-react'
 import { useAuth } from '../auth/AuthContext'
@@ -17,12 +18,14 @@ const NAV = [
   { to: '/app/rooms', label: 'Rooms & Beds', icon: BedDouble, end: false },
   { to: '/app/nurses', label: 'Nurses', icon: Users, end: false },
   { to: '/app/requests', label: 'Requests', icon: BellRing, end: false },
+  { to: '/app/settings', label: 'Account Settings', icon: Settings, end: false },
 ]
 
 function titleFor(pathname: string): string {
   if (pathname.startsWith('/app/rooms')) return 'Rooms & Beds'
   if (pathname.startsWith('/app/nurses')) return 'Nurses'
   if (pathname.startsWith('/app/requests')) return 'Requests'
+  if (pathname.startsWith('/app/settings')) return 'Account Settings'
   return 'Dashboard'
 }
 
@@ -129,7 +132,9 @@ export default function Layout() {
           </IconButton>
           <h1 className="text-lg font-semibold tracking-tight sm:text-xl">{titleFor(location.pathname)}</h1>
           <div className="flex-1" />
-          <Avatar name={user?.display_name || user?.email || 'A'} size={32} />
+          <NavLink to="/app/settings" aria-label="Account Settings" title="Account Settings">
+            <Avatar name={user?.display_name || user?.email || 'A'} size={32} />
+          </NavLink>
         </header>
 
         <main className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 sm:py-8">

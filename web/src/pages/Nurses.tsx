@@ -36,7 +36,7 @@ export default function Nurses() {
   const [adding, setAdding] = useState(false)
   const [email, setEmail] = useState('')
   const [name, setName] = useState('')
-  const [password, setPassword] = useState('Test1234!')
+  const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
 
@@ -66,7 +66,7 @@ export default function Nurses() {
       })
       setEmail('')
       setName('')
-      setPassword('Test1234!')
+      setPassword('')
       setAdding(false)
       await load()
     } catch (e2) {
@@ -101,7 +101,7 @@ export default function Nurses() {
             className="pl-9"
           />
         </div>
-        <Button variant="primary" onClick={() => setAdding(true)}>
+        <Button variant="primary" onClick={() => { setPassword(''); setAdding(true) }}>
           <Plus size={16} /> Add Nurse
         </Button>
       </div>
@@ -178,13 +178,13 @@ export default function Nurses() {
             <Button variant="ghost" onClick={() => setAdding(false)}>
               Cancel
             </Button>
-            <Button variant="primary" onClick={addNurse} disabled={busy || !email.trim()}>
+            <Button variant="primary" type="submit" form="add-nurse" disabled={busy || !email.trim() || !password}>
               Create Nurse
             </Button>
           </>
         }
       >
-        <form onSubmit={addNurse} className="space-y-4">
+        <form id="add-nurse" onSubmit={addNurse} className="space-y-4">
           <Field label="Email">
             <Input
               type="email"
@@ -198,7 +198,7 @@ export default function Nurses() {
             <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Nurse Six" />
           </Field>
           <Field label="Password">
-            <Input value={password} onChange={(e) => setPassword(e.target.value)} />
+            <Input type="password" autoComplete="new-password" required minLength={6} maxLength={128} value={password} onChange={(e) => setPassword(e.target.value)} />
           </Field>
           {err && <p className="text-sm text-[#fca5a5]">{err}</p>}
         </form>

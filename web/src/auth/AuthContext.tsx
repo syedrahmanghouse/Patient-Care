@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
-import { api, clearTokens, getToken, setTokens } from '../api/client'
+import { api, clearTokens, getToken, SESSION_ENDED, setTokens } from '../api/client'
 import type { User } from '../api/types'
 
 interface AuthCtx {
@@ -7,6 +7,7 @@ interface AuthCtx {
   loading: boolean
   login: (email: string, password: string) => Promise<void>
   logout: () => void
+  updateUser: (user: User) => void
 }
 
 const Ctx = createContext<AuthCtx>(null!)
@@ -18,19 +19,43 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    void (async () => {
-      if (!getToken()) {
+    let active = true
+    function expired() {
+      setUser(null)
+    }
+    async function sync() {
+      const token = getToken()
+      if (!token) {
+        expired()
         setLoading(false)
         return
       }
       try {
-        setUser(await api.get<User>('/auth/me'))
+        const me = await api.get<User>('/auth/me')
+        if (active && getToken()) setUser(me)
       } catch {
-        clearTokens()
+        // An expired login is handled by the API client. Keep sessions on network errors.
       } finally {
-        setLoading(false)
+        if (active) setLoading(false)
       }
-    })()
+    }
+    function changed(e: StorageEvent) {
+      if (e.key === 'pc.access' || e.key === null) void sync()
+    }
+    void sync()
+    window.addEventListener(SESSION_ENDED, expired)
+    window.addEventListener('storage', changed)
+    window.addEventListener('focus', sync)
+    const timer = window.setInterval(() => {
+      if (getToken() && !document.hidden) void sync()
+    }, 60000)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+      window.removeEventListener(SESSION_ENDED, expired)
+      window.removeEventListener('storage', changed)
+      window.removeEventListener('focus', sync)
+    }
   }, [])
 
   async function login(email: string, password: string) {
@@ -44,8 +69,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   function logout() {
     clearTokens()
-    setUser(null)
   }
 
-  return <Ctx.Provider value={{ user, loading, login, logout }}>{children}</Ctx.Provider>
+  return <Ctx.Provider value={{ user, loading, login, logout, updateUser: setUser }}>{children}</Ctx.Provider>
 }

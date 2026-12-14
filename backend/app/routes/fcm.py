@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,6 +17,11 @@ async def upsert_token(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(current_user),
 ) -> None:
+    # Serialize registration with account revocation. An in-flight request
+    # must not re-register a phone after logout-all has deleted its token.
+    version = await db.scalar(select(User.session_version).where(User.id == user.id).with_for_update())
+    if version != user.session_version:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Session expired. Sign in again.")
     existing = await db.scalar(select(FcmToken).where(FcmToken.token == payload.token))
     if existing:
         existing.user_id = user.id

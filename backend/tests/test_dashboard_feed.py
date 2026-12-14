@@ -30,13 +30,13 @@ class FeedTests(unittest.TestCase):
                 (None, make_ws_ticket(uid)),
                 (Role.admin, make_access_token(uid, "admin")),
             ):
-                db.scalar.return_value = role
+                db.scalar.return_value = SimpleNamespace(role=role, session_version=0) if role else None
                 with client.websocket_connect("/ws/dashboard") as socket:
                     socket.send_text(ticket)
                     with self.assertRaises(WebSocketDisconnect) as closed:
                         socket.receive_json()
                     self.assertEqual(closed.exception.code, 1008)
-            db.scalar.return_value = Role.admin
+            db.scalar.return_value = SimpleNamespace(role=Role.admin, session_version=0)
             with client.websocket_connect("/ws/dashboard") as socket:
                 socket.send_text(make_ws_ticket(uid))
                 self.assertEqual(socket.receive_json(), {"event": "ready"})

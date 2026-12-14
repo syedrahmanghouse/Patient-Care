@@ -9,8 +9,8 @@ import { Button, Field, Input, Spinner } from '../components/ui'
 export default function Login() {
   const { login } = useAuth()
   const navigate = useNavigate()
-  const [email, setEmail] = useState('admin@patient.care')
-  const [password, setPassword] = useState('Test1234!')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
   const [show, setShow] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -53,7 +53,7 @@ export default function Login() {
               autoComplete="username"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="admin@patient.care"
+              placeholder="you@example.com"
               required
             />
           </Field>
@@ -89,11 +89,6 @@ export default function Login() {
             {busy ? <Spinner /> : 'Sign In'}
           </Button>
         </form>
-
-        <div className="mt-5 rounded-[10px] border border-line bg-card px-3 py-2.5 text-[12px] text-muted">
-          Demo admin — <span className="font-mono text-fg2">admin@patient.care</span> ·{' '}
-          <span className="font-mono text-fg2">Test1234!</span>
-        </div>
       </div>
     </div>
   )
