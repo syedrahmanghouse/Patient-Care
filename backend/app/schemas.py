@@ -225,6 +225,15 @@ class GatewayEventIn(BaseModel):
 
 # ===== Reminders =====
 
+class DisplayReminderIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    # The Uno's yellow popup has one line of 12-pixel cells. Leave a
+    # margin before the right edge and keep the serial command on one line.
+    message: Annotated[str, StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=28, pattern=r"^[ -~]+$",
+    )]
+
+
 class ReminderCreateIn(BaseModel):
     message: str = Field(min_length=1, max_length=500)
     fire_at: datetime

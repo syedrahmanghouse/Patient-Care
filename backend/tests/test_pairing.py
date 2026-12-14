@@ -70,6 +70,44 @@ class PairingTests(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         return r.json()
 
+    def test_instant_reminder_only_reaches_the_selected_bed(self):
+        c = self.c
+        bed = f"/beds/{self.a}"
+        path = bed + "/reminders/now"
+        payload = {"message": "  Your visitor is here!  "}
+        self.assertEqual(c.post(path, json=payload).status_code, 401)
+        self.assertEqual(c.post(path, headers=self.user, json=payload).status_code, 403)
+        c.post("/beds/join", headers=self.user, json={"join_code": "TEST-A"}).raise_for_status()
+        self.assertEqual(c.post(path, headers=self.user, json=payload).status_code, 409)
+        device = c.post(bed + "/device", headers=self.auth, json={"serial_id": "PI-A"}).json()
+        self.assertEqual(c.post(path, headers=self.user, json=payload).status_code, 503)
+        with c.websocket_connect("/ws/pi") as pi, patch.object(beds.hub, "broadcast_bed") as broadcast:
+            pi.send_json({**self.hello, "token": device["token"]})
+            self.assertTrue(pi.receive_json()["token"])
+            other = f"/beds/{self.b}/reminders/now"
+            self.assertEqual(c.post(other, headers=self.user, json=payload).status_code, 403)
+            self.assertEqual(c.post(path, headers=self.user, json=payload).status_code, 204)
+            self.assertEqual(pi.receive_json(), {"kind": "REM", "message": "Your visitor is here!"})
+            broadcast.assert_not_called()
+            self.push.assert_not_called()
+            self.assertEqual(c.get(bed + "/alerts", headers=self.user).json(), [])
+            c.delete(bed + "/device", headers=self.auth).raise_for_status()
+            self.assertEqual(pi.receive()["code"], 4010)
+            self.assertEqual(c.post(path, headers=self.user, json=payload).status_code, 409)
+
+    def test_display_rejects_invalid_lines_and_handles_unconfirmed_send(self):
+        bed = f"/beds/{self.a}"
+        path = bed + "/reminders/now"
+        self.c.post(bed + "/device", headers=self.auth, json={"serial_id": "PI-A"}).raise_for_status()
+        with patch.object(beds.hub, "send_to_gateway", side_effect=TimeoutError) as send:
+            for msg in ["", "   ", "x" * 29, "Hello\nACK", "Hi\rREM:Again", "Hi\x00", "Hello 🔔"]:
+                r = self.c.post(path, headers=self.auth, json={"message": msg})
+                self.assertEqual(r.status_code, 422)
+            send.assert_not_called()
+            r = self.c.post(path, headers=self.auth, json={"message": "x" * 28})
+            self.assertEqual(r.status_code, 504)
+            send.assert_awaited_once()
+
     def test_discovery_pair_release_and_move(self):
         c = self.c
         with c.websocket_connect("/ws/pi") as pi:

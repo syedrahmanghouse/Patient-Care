@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -14,6 +15,7 @@ from app.schemas import (
     BedOut,
     DeviceCreateIn,
     DeviceTokenOut,
+    DisplayReminderIn,
     JoinBedIn,
     NurseChanges,
 )
@@ -166,6 +168,34 @@ async def list_bed_alerts(
             item.acknowledged_by_name = (name or email or "").strip() or None
         out.append(item)
     return out
+
+
+@router.post("/{bed_id}/reminders/now", status_code=status.HTTP_204_NO_CONTENT)
+async def send_display_reminder(
+    bed_id: uuid.UUID,
+    payload: DisplayReminderIn,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(current_user),
+) -> None:
+    """Send one popup to the paired gateway, without scheduling or nurse push."""
+    # Keep the current pairing stable until the WebSocket write completes.
+    async with hub.pairing_lock:
+        bed = await _get_bed(db, bed_id)
+        await _ensure_can_view(db, bed, user)
+        device_id = await db.scalar(select(Device.id).where(
+            Device.bed_id == bed.id, Device.serial_id.is_not(None)
+        ))
+        if device_id is None:
+            raise HTTPException(409, "No display is paired with this bed.")
+        try:
+            sent = await asyncio.wait_for(
+                hub.send_to_gateway(device_id, {"kind": "REM", "message": payload.message}),
+                timeout=3,
+            )
+        except TimeoutError as exc:
+            raise HTTPException(504, "Could not confirm the reminder was sent.") from exc
+        if not sent:
+            raise HTTPException(503, "The bedside device is offline.")
 
 
 # ===== Admin: code + device management =====
