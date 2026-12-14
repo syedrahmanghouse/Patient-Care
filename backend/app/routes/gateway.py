@@ -1,7 +1,9 @@
 import logging
+import uuid
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Header, HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
@@ -29,6 +31,8 @@ async def report_event(
     payload: GatewayEventIn,
     db: AsyncSession = Depends(get_db),
     device: Device = Depends(current_device),
+    idempotency_key: uuid.UUID | None = Header(default=None),
+    x_gateway_received_ms: int | None = Header(default=None, ge=0, le=9_999_999_999_999),
 ) -> Alert:
     bed = await db.scalar(select(Bed).where(Bed.id == device.bed_id))
     room_name = await db.scalar(select(Room.name).where(Room.id == bed.room_id)) if bed else None
@@ -36,10 +40,34 @@ async def report_event(
         device.name or device.serial_id
     )
 
-    alert = Alert(device_id=device.id, bed_id=device.bed_id, type=payload.type)
+    # A retry after a lost HTTP response must not notify the bed twice.
+    device_id = device.id
+    alert_id = uuid.uuid5(device_id, str(idempotency_key)) if idempotency_key else uuid.uuid4()
+    alert = Alert(id=alert_id, device_id=device_id, bed_id=device.bed_id, type=payload.type)
     db.add(alert)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        if not idempotency_key:
+            raise
+        previous = await db.get(Alert, alert_id)
+        if previous is None or previous.device_id != device_id:
+            raise
+        if previous.type != payload.type:
+            raise HTTPException(status.HTTP_409_CONFLICT, "event key reused for a different request")
+        return previous
     await db.refresh(alert)
+
+    # Push the committed row directly, before any potentially slow mobile push.
+    row = AlertOut.model_validate(alert)
+    if bed:
+        row.room_id, row.room_name, row.bed_label = bed.room_id, room_name, bed.label
+    hub.publish_dashboard({
+        "event": "alert.new",
+        "alert": row.model_dump(mode="json"),
+        "gateway_received_ms": x_gateway_received_ms,
+    })
 
     nurse_ids = list(
         await db.scalars(

@@ -10,31 +10,29 @@ Replaces the old test.py Telegram bot. Two concurrent loops:
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
 import logging
 import sys
+import time
+import uuid
+from dataclasses import dataclass, field
 from urllib.parse import urlparse, urlunparse
 
 import httpx
 import serial
+from serial.tools import list_ports
 import websockets
 
 from config import cfg
 from speech import speak
 
+logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("gateway")
 
 KNOWN_BUTTONS = {"WATER", "MEDICINE", "HELP", "BATHROOM"}
-
-# Event delivery retry/queue — so a button tap during a backend blip isn't lost.
-# Taps are enqueued (never blocking the serial reader) and a background worker
-# POSTs them, retrying with exponential backoff until the backend comes back.
-EVENT_QUEUE_MAX = 200       # plenty for human-paced taps; drops oldest-style log if full
-RETRY_BASE_DELAY = 1.0      # first retry after 1s
-RETRY_MAX_DELAY = 15.0      # cap backoff at 15s
-RETRY_MAX_ATTEMPTS = 20     # ~a few minutes of outage tolerance per event before giving up
 _LOCAL_SPEECH = {
     "WATER": "Patient needs water",
     "MEDICINE": "Patient needs medicine",
@@ -50,47 +48,62 @@ def _ws_url() -> str:
     return urlunparse((scheme, parsed.netloc, "/ws/gateway", "", f"token={cfg.device_token}", ""))
 
 
-def enqueue_event(queue: "asyncio.Queue[str]", event_type: str) -> None:
-    """Hand a button event to the reporter worker. Never blocks the serial loop."""
-    try:
-        queue.put_nowait(event_type)
-        if queue.qsize() > 1:
-            log.info("queued %s (%d pending delivery)", event_type, queue.qsize())
-    except asyncio.QueueFull:
-        log.error("event queue full (%d) — dropping %s", EVENT_QUEUE_MAX, event_type)
+@dataclass(frozen=True)
+class Tap:
+    kind: str
+    received_ms: int = field(default_factory=lambda: time.time_ns() // 1_000_000)
+    started: float = field(default_factory=time.monotonic)
+    key: str = field(default_factory=lambda: str(uuid.uuid4()))
 
 
-async def reporter_loop(client: httpx.AsyncClient, queue: "asyncio.Queue[str]") -> None:
-    """Drain queued events to the backend, retrying with backoff until delivered.
+async def report_event(client: httpx.AsyncClient, tap: Tap, attempts: int = 20) -> bool:
+    """Retry a tap with the same ID so a lost reply cannot create another alert."""
+    for attempt in range(1, attempts + 1):
+        try:
+            r = await client.post(
+                "/api/v1/gateway/events",
+                headers={
+                    "Authorization": f"Bearer {cfg.device_token}",
+                    "Idempotency-Key": tap.key,
+                    "X-Gateway-Received-Ms": str(tap.received_ms),
+                },
+                json={"type": tap.kind},
+                timeout=httpx.Timeout(10, connect=5),
+            )
+            r.raise_for_status()
+            alert = r.json()
+            if not isinstance(alert, dict) or not alert.get("id"):
+                raise ValueError("no alert ID")
+            log.info("reported %s → %s in %.0f ms (attempt %d)", tap.kind, alert["id"],
+                     1000 * (time.monotonic() - tap.started), attempt)
+            return True
+        except (httpx.HTTPError, ValueError) as exc:
+            transient = isinstance(exc, httpx.TransportError) or (
+                isinstance(exc, httpx.HTTPStatusError)
+                and (exc.response.status_code >= 500 or exc.response.status_code in (408, 429))
+            )
+            if not transient or attempt == attempts:
+                log.error("failed to report %s: %s", tap.kind, type(exc).__name__)
+                return False
+            delay = min(15, 2 ** (attempt - 1))
+            log.warning("report %s failed (%s), retry in %ds", tap.kind, type(exc).__name__, delay)
+            await asyncio.sleep(delay)
+    return False
 
-    Runs as its own task so a backend outage never stalls the serial reader: taps
-    keep getting queued here and flush in order the moment the backend recovers.
-    """
+
+async def keep_warm(client: httpx.AsyncClient) -> None:
+    """Keep TLS open across quiet periods, without blocking the USB reader."""
+    first = True
     while True:
-        event_type = await queue.get()
-        delay = RETRY_BASE_DELAY
-        for attempt in range(1, RETRY_MAX_ATTEMPTS + 1):
-            try:
-                r = await client.post(
-                    "/api/v1/gateway/events",
-                    headers={"Authorization": f"Bearer {cfg.device_token}"},
-                    json={"type": event_type},
-                    timeout=10,
-                )
-                r.raise_for_status()
-                log.info("reported %s → %s (attempt %d)", event_type, r.json().get("id"), attempt)
-                break
-            except httpx.HTTPError as e:
-                if attempt >= RETRY_MAX_ATTEMPTS:
-                    log.error("giving up on %s after %d attempts: %s", event_type, attempt, e)
-                    break
-                log.warning(
-                    "report %s failed (attempt %d/%d): %s — retrying in %.0fs",
-                    event_type, attempt, RETRY_MAX_ATTEMPTS, e, delay,
-                )
-                await asyncio.sleep(delay)
-                delay = min(delay * 2, RETRY_MAX_DELAY)
-        queue.task_done()
+        try:
+            response = await client.get("/health", timeout=5)
+            response.raise_for_status()
+            if first:
+                log.info("backend health OK")
+                first = False
+        except httpx.HTTPError as exc:
+            log.warning("backend health check failed: %s", type(exc).__name__)
+        await asyncio.sleep(20)
 
 
 def _write_serial(ser: serial.Serial, raw: str) -> None:
@@ -100,46 +113,122 @@ def _write_serial(ser: serial.Serial, raw: str) -> None:
         log.warning("serial write failed: %s", e)
 
 
-async def serial_loop(ser: serial.Serial, queue: "asyncio.Queue[str]") -> None:
-    buffer = ""
+async def serial_lines(ser: serial.Serial):
+    """Reassemble fragmented lines, dropping entire oversized frames."""
+    pending = bytearray()
+    overflow = False
     while True:
-        try:
-            if ser.in_waiting > 0:
-                char = ser.read().decode("utf-8", errors="ignore")
-                if char == "\n":
-                    line = buffer.strip().upper()
-                    buffer = ""
-                    if not line:
-                        continue
-                    log.info("[serial] %s", line)
-                    if line in KNOWN_BUTTONS:
-                        speak(_LOCAL_SPEECH[line])
-                        enqueue_event(queue, line)
-                    elif line == "SYSTEM_STARTED":
-                        log.info("Arduino reports ready")
+        for byte in ser.read(min(ser.in_waiting, 512)):
+            if byte != 10:
+                if len(pending) < 128:
+                    pending.append(byte)
                 else:
-                    buffer += char
-        except Exception as e:  # noqa: BLE001
-            log.warning("serial read error: %s", e)
-        await asyncio.sleep(0.05)
+                    overflow = True
+                continue
+            line = "" if overflow else pending.decode("ascii", errors="replace").strip().upper()
+            pending.clear()
+            overflow = False
+            if line:
+                yield line
+        await asyncio.sleep(0.005)
 
 
-async def _handle_inbound(ser: serial.Serial, event: dict) -> None:
+async def identify_menu(ser: serial.Serial) -> None:
+    ser.write(b"INFO\n")
+    async for line in serial_lines(ser):
+        if line.startswith("PATIENT_MENU,TFT=") and ",CAL=" in line:
+            log.info("[serial] %s", line)
+            return
+
+
+def uno_port(usb_serial: str) -> str:
+    """Select the original Uno even when the Mega enumerates first."""
+    matches = [
+        port.device for port in list_ports.comports()
+        if port.serial_number == usb_serial
+        and port.vid in {0x2341, 0x2A03}
+        and port.pid in {0x0001, 0x0043}
+    ]
+    if len(matches) != 1:
+        raise serial.SerialException("Configured Arduino Uno is missing or ambiguous")
+    return matches[0]
+
+
+async def serial_loop(
+    ser: serial.Serial, client: httpx.AsyncClient | None, menu: bool = False
+) -> None:
+    queue: asyncio.Queue[Tap] = asyncio.Queue(maxsize=200)
+
+    async def read_buttons() -> None:
+        async for line in serial_lines(ser):
+            if line.startswith("PATIENT_MENU,") or line == "SYSTEM_STARTED":
+                log.info("[serial] %s", line)
+            if line not in KNOWN_BUTTONS:
+                continue
+            if client is None:
+                log.info("demo tap %s (no alert)", line)
+                if menu:
+                    _write_serial(ser, f"DEMO:{line}\n")
+                continue
+            tap = Tap(line)
+            log.info("received %s over USB at %d ms", line, tap.received_ms)
+            try:
+                queue.put_nowait(tap)
+            except asyncio.QueueFull:
+                log.error("event queue full, could not enqueue %s", line)
+                if menu:
+                    _write_serial(ser, f"UNCONFIRMED:{line}\n")
+
+    async def reporter_loop() -> None:
+        assert client is not None
+        while True:
+            tap = await queue.get()
+            try:
+                # The optional interactive menu expects an immediate result.
+                delivered = await report_event(client, tap, attempts=1 if menu else 20)
+                if menu:
+                    status = "SENT" if delivered else "UNCONFIRMED"
+                    _write_serial(ser, f"{status}:{tap.kind}\n")
+                await asyncio.to_thread(speak, _LOCAL_SPEECH[tap.kind])
+            finally:
+                queue.task_done()
+
+    if client is None:
+        await read_buttons()
+    else:
+        await asyncio.gather(read_buttons(), reporter_loop())
+
+
+async def menu_heartbeat(ser: serial.Serial, connected: asyncio.Event, demo: bool) -> None:
+    """The Uno shows a disconnected state if it stops hearing from us."""
+    while True:
+        state = "DEMO" if demo else ("ONLINE" if connected.is_set() else "OFFLINE")
+        ser.write(f"{state}\n".encode("ascii"))
+        await asyncio.sleep(3)
+
+
+def _display_text(text: str) -> str:
+    # The Uno uses newline-delimited commands and a 96-byte input buffer.
+    message = " ".join(text.split()).encode("ascii", "replace").decode()
+    return message if len(message) <= 90 else message[:87] + "..."
+
+
+async def _handle_inbound(ser: serial.Serial, event: dict, menu: bool = False) -> None:
     kind = event.get("kind", "")
     if kind == "MSG":
         text = event.get("text", "")
         log.info("[backend → patient] MSG %r", text)
-        _write_serial(ser, f"MSG:{text}\n")
-        speak(text)
+        _write_serial(ser, f"MSG:{_display_text(text) if menu else text}\n")
+        await asyncio.to_thread(speak, text)
     elif kind == "REM":
         text = event.get("message", "")
         log.info("[backend → patient] REM %r", text)
-        _write_serial(ser, f"REM:{text}\n")
-        speak(text)
+        _write_serial(ser, f"REM:{_display_text(text) if menu else text}\n")
+        await asyncio.to_thread(speak, text)
     elif kind == "EMERGENCY":
         log.warning("[backend → patient] EMERGENCY")
         _write_serial(ser, "EMERGENCY\n")
-        speak("Emergency triggered")
+        await asyncio.to_thread(speak, "Emergency triggered")
     elif kind == "ACK":
         log.info("[backend → patient] ACK %s", event.get("alert_id"))
         _write_serial(ser, "ACK\n")
@@ -147,53 +236,81 @@ async def _handle_inbound(ser: serial.Serial, event: dict) -> None:
         log.info("[backend → patient] unknown event: %s", event)
 
 
-async def ws_loop(ser: serial.Serial) -> None:
+async def ws_loop(ser: serial.Serial, connected: asyncio.Event, menu: bool) -> None:
     """Connect to backend WS and process inbound commands. Reconnects forever."""
     while True:
         try:
             log.info("connecting WS to backend")
             async with websockets.connect(_ws_url(), ping_interval=20, ping_timeout=20) as ws:
                 log.info("WS connected")
+                connected.set()
                 async for raw in ws:
                     try:
                         event = json.loads(raw)
                     except json.JSONDecodeError:
                         log.warning("bad WS payload: %r", raw)
                         continue
-                    await _handle_inbound(ser, event)
+                    await _handle_inbound(ser, event, menu)
         except Exception as e:  # noqa: BLE001
-            log.warning("WS disconnected: %s — retrying in 3s", e)
-            await asyncio.sleep(3)
+            log.warning("WS disconnected: %s — retrying in 3s", type(e).__name__)
+        finally:
+            connected.clear()
+        await asyncio.sleep(3)
 
 
 async def main() -> int:
-    if not cfg.device_token:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--menu-port", default=cfg.menu_port, help="Exact USB path of the PatientMenu Uno")
+    parser.add_argument("--uno-serial", default=cfg.uno_usb_serial,
+                        help="USB serial number of the original Patient Care Uno")
+    parser.add_argument("--demo", action="store_true", default=cfg.menu_demo,
+                        help="Local menu test, no backend or speech")
+    args = parser.parse_args()
+    if args.menu_port and args.uno_serial:
+        parser.error("choose either the new menu port or the original Uno serial number")
+    if args.demo and not (args.menu_port or args.uno_serial):
+        parser.error("--demo requires --menu-port or --uno-serial")
+    if not args.demo and not cfg.device_token:
         log.error("DEVICE_TOKEN missing — pair this device via the backend first.")
         return 2
-    log.info("opening serial %s @ %d", cfg.serial_port, cfg.baud)
+    # Never fall back to the Mega when the requested Uno is unplugged.
     try:
-        ser = serial.Serial(cfg.serial_port, cfg.baud, timeout=1)
-    except serial.SerialException as e:
-        log.error("could not open serial port: %s", e)
+        port = uno_port(args.uno_serial) if args.uno_serial else args.menu_port or cfg.serial_port
+        baud = 9600 if args.menu_port or args.uno_serial else cfg.baud
+        log.info("opening serial %s @ %d", port, baud)
+        with serial.Serial(port, baud, timeout=0, write_timeout=2, exclusive=True) as ser:
+            await asyncio.sleep(2)  # Uno resets on opening USB
+            connected = asyncio.Event()
+            if args.menu_port:
+                try:
+                    await asyncio.wait_for(identify_menu(ser), timeout=3)
+                except asyncio.TimeoutError:
+                    log.error("PatientMenu firmware did not identify itself on %s", port)
+                    return 4
+                log.info("PatientMenu Uno connected")
+            if args.demo:
+                if args.menu_port:
+                    await asyncio.gather(serial_loop(ser, None, True), menu_heartbeat(ser, connected, True))
+                else:
+                    _write_serial(ser, "MSG:Demo only - no alerts\n")
+                    await serial_loop(ser, None)
+                return 0
+            await run_backend(ser, connected, bool(args.menu_port))
+    except (OSError, serial.SerialException) as e:
+        log.error("serial connection failed: %s", e)
         return 3
-    await asyncio.sleep(2)  # let Arduino reset settle
+    return 0
+
+
+async def run_backend(ser: serial.Serial, connected: asyncio.Event, menu: bool) -> None:
     log.info("backend: %s", cfg.backend_url)
 
-    async with httpx.AsyncClient(base_url=cfg.backend_url) as client:
-        try:
-            r = await client.get("/health", timeout=5)
-            r.raise_for_status()
-            log.info("backend health OK")
-        except httpx.HTTPError as e:
-            log.warning("backend not reachable yet: %s — will retry on first event", e)
-
-        queue: "asyncio.Queue[str]" = asyncio.Queue(maxsize=EVENT_QUEUE_MAX)
-        await asyncio.gather(
-            serial_loop(ser, queue),
-            reporter_loop(client, queue),
-            ws_loop(ser),
-        )
-    return 0
+    limits = httpx.Limits(max_connections=4, max_keepalive_connections=2, keepalive_expiry=75)
+    async with httpx.AsyncClient(base_url=cfg.backend_url, limits=limits) as client:
+        tasks = [serial_loop(ser, client, menu), ws_loop(ser, connected, menu), keep_warm(client)]
+        if menu:
+            tasks.append(menu_heartbeat(ser, connected, False))
+        await asyncio.gather(*tasks)
 
 
 if __name__ == "__main__":

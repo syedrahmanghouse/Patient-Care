@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import uuid
 
@@ -11,6 +12,55 @@ from app.ws_manager import hub
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["ws"])
+
+
+@router.websocket("/ws/dashboard")
+async def dashboard_ws(websocket: WebSocket) -> None:
+    """One admin-only stream across all beds. Keep the ticket out of URL logs."""
+    await websocket.accept()
+    try:
+        ticket = await asyncio.wait_for(websocket.receive_text(), timeout=8)
+        payload = decode_token(ticket)
+        if payload.get("typ") != "ws":
+            raise ValueError
+        user_id = uuid.UUID(str(payload.get("sub")))
+    except WebSocketDisconnect:
+        return
+    except (ValueError, TimeoutError, KeyError):
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+
+    async with SessionLocal() as db:
+        role = await db.scalar(select(User.role).where(User.id == user_id))
+    if role != Role.admin:
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+
+    updates = hub.subscribe_dashboard()
+
+    async def send_updates() -> None:
+        await websocket.send_json({"event": "ready"})
+        while True:
+            try:
+                event = await asyncio.wait_for(updates.get(), timeout=12)
+            except TimeoutError:
+                event = {"event": "heartbeat"}
+            await asyncio.wait_for(websocket.send_json(event), timeout=5)
+
+    # The client has no further messages to send. Notice a closed tab even
+    # when no requests are coming in, and bound the lifetime of a slow sender.
+    tasks = [asyncio.create_task(send_updates()), asyncio.create_task(websocket.receive())]
+    try:
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            task.result()
+    except (WebSocketDisconnect, TimeoutError, OSError):
+        pass
+    finally:
+        hub.unsubscribe_dashboard(updates)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 @router.websocket("/ws/beds/{bed_id}")

@@ -32,6 +32,9 @@ class Config:
     backend_url: str = os.getenv("BACKEND_URL", "http://localhost:8000").rstrip("/")
     device_token: str = os.getenv("DEVICE_TOKEN", "")
     serial_port: str = _resolve_serial_port(os.getenv("SERIAL_PORT", ""))
+    menu_port: str = os.getenv("MENU_PORT", "")
+    uno_usb_serial: str = os.getenv("UNO_USB_SERIAL", "")
+    menu_demo: bool = os.getenv("MENU_DEMO", "0") == "1"
     baud: int = int(os.getenv("BAUD", "9600"))
     speech_rate: int = int(os.getenv("SPEECH_RATE", "155"))
 

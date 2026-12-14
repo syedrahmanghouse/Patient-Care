@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { BedDouble, ChevronRight, DoorOpen, Radio, Users } from 'lucide-react'
 import { api } from '../api/client'
+import { useLiveRequests } from '../api/useLiveRequests'
 import type { Alert, DashboardStats, Room } from '../api/types'
 import { AlertIcon, RequestChip } from '../components/RequestChip'
 import { Card, EmptyState, Loading, Overline, StatusPill } from '../components/ui'
@@ -58,35 +59,30 @@ function RequestRow({ a }: { a: Alert }) {
 
 export default function Dashboard() {
   const [stats, setStats] = useState<DashboardStats | null>(null)
-  const [reqs, setReqs] = useState<Alert[]>([])
+  const { alerts: reqs, loading, live, latencyMs, revision } = useLiveRequests(8)
   const [rooms, setRooms] = useState<Room[]>([])
-  const [loading, setLoading] = useState(true)
+  useEffect(() => {
+    let alive = true
+    function loadStats() {
+      void api.get<DashboardStats>('/dashboard/stats').then(s => {
+        if (alive) setStats(s)
+      }).catch(() => {})
+    }
+    loadStats()
+    const timer = setInterval(loadStats, 8000)
+    return () => { alive = false; clearInterval(timer) }
+  }, [revision])
 
   useEffect(() => {
     let alive = true
-    async function load() {
-      try {
-        const [s, r, rm] = await Promise.all([
-          api.get<DashboardStats>('/dashboard/stats'),
-          api.get<Alert[]>('/dashboard/requests?limit=8'),
-          api.get<Room[]>('/rooms'),
-        ])
-        if (!alive) return
-        setStats(s)
-        setReqs(r)
-        setRooms(rm)
-      } catch {
-        /* keep last good state */
-      } finally {
-        if (alive) setLoading(false)
-      }
+    function loadRooms() {
+      void api.get<Room[]>('/rooms').then(r => {
+        if (alive) setRooms(r)
+      }).catch(() => {})
     }
-    void load()
-    const t = setInterval(load, 8000)
-    return () => {
-      alive = false
-      clearInterval(t)
-    }
+    loadRooms()
+    const timer = setInterval(loadRooms, 15_000)
+    return () => { alive = false; clearInterval(timer) }
   }, [])
 
   if (loading) return <Loading />
@@ -114,7 +110,14 @@ export default function Dashboard() {
         {/* Live requests */}
         <Card className="lg:col-span-2">
           <div className="mb-1 flex items-center justify-between">
-            <h2 className="text-base font-semibold">Live Requests</h2>
+            <h2 className="text-base font-semibold">Live Requests
+              <span
+                className={live ? 'ml-2 text-xs text-activefg' : 'ml-2 text-xs text-muted'}
+                title={live ? 'Latest live update from Pi serial input to this screen. Approximate, depends on clock sync.' : 'Checking for requests while reconnecting'}
+              >
+                {live ? (latencyMs === null ? 'Connected' : `~${latencyMs} ms`) : 'Reconnecting'}
+              </span>
+            </h2>
             {stats && stats.pending_requests > 0 && (
               <StatusPill tone="pending" dot pulse>
                 {stats.pending_requests} pending

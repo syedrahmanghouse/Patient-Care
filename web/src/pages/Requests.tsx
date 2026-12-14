@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Check, Radio } from 'lucide-react'
 import { api } from '../api/client'
-import type { Alert, AlertType } from '../api/types'
+import { useLiveRequests } from '../api/useLiveRequests'
+import type { AlertType } from '../api/types'
 import { AlertIcon, ALERT_META, RequestChip } from '../components/RequestChip'
 import { Button, Card, EmptyState, Loading, StatusPill, cn } from '../components/ui'
 import { timeAgo } from '../lib/format'
@@ -37,27 +38,13 @@ function Toggle({
 }
 
 export default function Requests() {
-  const [alerts, setAlerts] = useState<Alert[]>([])
-  const [loading, setLoading] = useState(true)
+  const { alerts, loading, reload } = useLiveRequests(100)
   const [typeF, setTypeF] = useState<TypeFilter>('ALL')
   const [statusF, setStatusF] = useState<StatusFilter>('ALL')
 
-  async function load() {
-    try {
-      setAlerts(await api.get<Alert[]>('/dashboard/requests?limit=100'))
-    } finally {
-      setLoading(false)
-    }
-  }
-  useEffect(() => {
-    void load()
-    const t = setInterval(load, 8000)
-    return () => clearInterval(t)
-  }, [])
-
   async function ack(id: string) {
     await api.post(`/alerts/${id}/ack`)
-    await load()
+    await reload()
   }
 
   const filtered = useMemo(

@@ -23,9 +23,28 @@ class WsHub:
 
     def __init__(self) -> None:
         self._beds: dict[str, set[WebSocket]] = defaultdict(set)
+        self._dashboards: set[asyncio.Queue[dict[str, Any]]] = set()
         self._gateways: dict[str, WebSocket] = {}  # device_id → ws
         self._presence: dict[str, int] = defaultdict(int)  # user_id → open socket count
         self._lock = asyncio.Lock()
+
+    def subscribe_dashboard(self) -> asyncio.Queue[dict[str, Any]]:
+        updates: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=64)
+        self._dashboards.add(updates)
+        return updates
+
+    def unsubscribe_dashboard(self, updates: asyncio.Queue[dict[str, Any]]) -> None:
+        self._dashboards.discard(updates)
+
+    def publish_dashboard(self, event: dict[str, Any]) -> None:
+        """Never let a slow browser hold up an alert or its nurse notifications."""
+        for updates in self._dashboards:
+            if updates.full():
+                while not updates.empty():
+                    updates.get_nowait()
+                updates.put_nowait({"event": "resync"})
+            else:
+                updates.put_nowait(event)
 
     # ----- nurse bed feeds -----
 

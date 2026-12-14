@@ -83,6 +83,7 @@ async def trigger_emergency(
     db.add(alert)
     await db.commit()
     await db.refresh(alert)
+    hub.publish_dashboard({"event": "resync"})
 
     nurse_ids = list(
         await db.scalars(

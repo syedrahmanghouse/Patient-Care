@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 from typing import Iterable
@@ -80,7 +81,8 @@ async def fan_out(
         data=payload_data,
         android=android,
     )
-    resp = messaging.send_each_for_multicast(message)
+    # The synchronous SDK must not block delivery on the WebSocket event loop.
+    resp = await asyncio.to_thread(messaging.send_each_for_multicast, message)
 
     stale: list[str] = []
     for idx, r in enumerate(resp.responses):

@@ -42,6 +42,13 @@ async def acknowledge(
     await db.commit()
     await db.refresh(alert)
 
+    hub.publish_dashboard({
+        "event": "alert.ack",
+        "id": str(alert.id),
+        "acknowledged_by": str(user.id),
+        "acknowledged_by_name": user.display_name or user.email,
+        "acknowledged_at": alert.acknowledged_at.isoformat(),
+    })
     # Live update to everyone watching this bed.
     await hub.broadcast_bed(
         alert.bed_id,
