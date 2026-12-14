@@ -87,7 +87,6 @@ async def report_event(
             "device_id": str(device.id),
             "type": payload.type.value,
         },
-        high_priority=payload.type == AlertType.EMERGENCY,
     )
     await hub.broadcast_bed(
         device.bed_id,

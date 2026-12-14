@@ -103,7 +103,6 @@ async def trigger_emergency(
             "type": AlertType.EMERGENCY.value,
             "emergency": "1",
         },
-        high_priority=True,
     )
     await hub.broadcast_bed(
         device.bed_id,

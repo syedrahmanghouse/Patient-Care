@@ -79,7 +79,7 @@ On a machine with the Flutter SDK (not this Pi):
 ```bash
 cd app_flutter
 flutter pub get
-flutter build apk --release --dart-define=BACKEND_URL=https://ptcare.welocalhost.com
+flutter build apk --release --dart-define=BACKEND_URL=https://ptcare.welcos.in
 ```
 Install `build/app/outputs/flutter-apk/app-release.apk` on the nurse phone.
 
@@ -87,13 +87,20 @@ Install `build/app/outputs/flutter-apk/app-release.apk` on the nurse phone.
 
 ## Step 6 — Verify end-to-end
 1. Open the app → **allow the notification permission** when prompted (Android 13+).
-2. **Sign in as a nurse.** On successful login the FCM token auto-registers via
-   `POST /api/v1/me/fcm-tokens` (`app_flutter/lib/fcm/fcm_setup.dart:64`).
-3. **Join the bed** (the nurse must be a member of the bed to receive its pushes —
-   push fans out only to that bed's nurses, `backend/app/routes/gateway.py:44-63`).
-4. Trigger an alert (tap **Water** on the device, or simulate it). Expect:
-   - a **push notification** on the phone (works even if the app is backgrounded/killed), **and**
-   - the in-app **live feed** updates over WebSocket.
+2. **Sign in as a nurse.** The app registers the phone through `POST /api/v1/me/fcm-tokens`.
+3. Confirm the nurse is assigned to the bed in **Rooms & Beds**. Only assigned nurses receive its requests.
+4. Press Home or swipe the app out of Recents. With the phone owner's permission, run
+   `python -m app.push_check nurse@example.org` in the backend container, substituting the
+   nurse's email. This sends one labelled test and creates no patient request. It refuses
+   to send unless the nurse has exactly one registered phone running Android.
+5. Check the phone for a single **Patient Care · Test notification**. FCM acceptance alone
+   does not confirm the notification appeared. Opening Android Settings and choosing
+   **Force stop** suspends delivery until the app is opened again.
+
+Visible requests and reminders use high-priority FCM notification messages with data.
+Android posts these in the background. Flutter displays them in the foreground.
+Acknowledgements stay silent. The in-app feed also receives updates over WebSocket.
+Keep `FIREBASE_CREDS_JSON` on the backend. Rotating it requires a backend restart only.
 
 ### If push doesn't arrive
 - Phone has **no notification permission** → enable it in Android app settings.

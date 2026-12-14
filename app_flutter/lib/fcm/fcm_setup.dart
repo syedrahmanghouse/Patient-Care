@@ -14,13 +14,20 @@ const _channelDefault = AndroidNotificationChannel(
 const _channelEmergency = AndroidNotificationChannel(
   'pcs_emergency',
   'Emergency alerts',
-  description: 'Critical patient emergencies — bypasses Do Not Disturb.',
+  description: 'Critical patient emergencies.',
   importance: Importance.max,
   playSound: true,
   enableVibration: true,
 );
 
 final localNotifs = FlutterLocalNotificationsPlugin();
+
+// Android posts notification payloads itself while the app is in the
+// background. FlutterFire may still deliver a callback for the same push.
+bool shouldDisplayLocally(RemoteMessage message, {required bool inBackground}) {
+  if (message.data['kind'] == 'alert.ack') return false;
+  return !inBackground || message.notification == null;
+}
 
 Future<void> _renderNotification(FlutterLocalNotificationsPlugin plugin, RemoteMessage msg) async {
   final data = msg.data;
@@ -33,6 +40,7 @@ Future<void> _renderNotification(FlutterLocalNotificationsPlugin plugin, RemoteM
       android: AndroidNotificationDetails(
         isEmergency ? _channelEmergency.id : _channelDefault.id,
         isEmergency ? _channelEmergency.name : _channelDefault.name,
+        icon: 'ic_stat_patient',
         importance: isEmergency ? Importance.max : Importance.high,
         priority: isEmergency ? Priority.max : Priority.high,
       ),
@@ -41,11 +49,10 @@ Future<void> _renderNotification(FlutterLocalNotificationsPlugin plugin, RemoteM
   );
 }
 
-// MUST be a top-level function. Runs in a fresh isolate when the app is
-// backgrounded or killed, so it has to reinitialize Firebase + the local
-// notifications plugin from scratch before rendering.
+// Keep a top-level entry point for data-only alerts from older servers.
 @pragma('vm:entry-point')
 Future<void> firebaseBackgroundHandler(RemoteMessage message) async {
+  if (!shouldDisplayLocally(message, inBackground: true)) return;
   await Firebase.initializeApp();
   final bgNotifs = FlutterLocalNotificationsPlugin();
   await bgNotifs.initialize(
@@ -86,5 +93,7 @@ Future<void> initFcm({required ApiClient api}) async {
   FirebaseMessaging.instance.onTokenRefresh.listen((_) => registerFcmToken(api));
 
   // Foreground — render via local notifications so we control the channel.
-  FirebaseMessaging.onMessage.listen((msg) => _renderNotification(localNotifs, msg));
+  FirebaseMessaging.onMessage
+      .where((msg) => shouldDisplayLocally(msg, inBackground: false))
+      .listen((msg) => _renderNotification(localNotifs, msg));
 }
