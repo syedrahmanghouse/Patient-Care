@@ -86,9 +86,18 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(self.post("profile", display_name="  Care Team  ").json()["display_name"], "Care Team")
         self.assertEqual(self.post("email", email="first@example.org", current_password="wrong").status_code, 403)
         self.assertEqual(self.post("email", email="OTHER@example.org", current_password=self.password).status_code, 409)
-        self.assertEqual(self.post("password", current_password=self.password, new_password="short").status_code, 400)
         self.assertEqual(self.post("password", current_password="wrong", new_password="valid test passphrase").status_code, 403)
         self.assertEqual(self.client.get("/auth/me", headers=self.headers).json()["display_name"], "Care Team")
+
+    def test_password_change_minimum_length(self):
+        rejected = self.post("password", current_password=self.password, new_password="a" * 7)
+        self.assertEqual(rejected.status_code, 400)
+        self.assertIn("at least 8 characters", rejected.json()["detail"])
+
+        password = "a" * 8
+        changed = self.post("password", current_password=self.password, new_password=password)
+        self.assertEqual(changed.status_code, 200)
+        self.assertEqual(self.post("login", email="first@example.org", password=password).status_code, 200)
 
     def test_credentials_revoke_previous_logins(self):
         old = self.headers

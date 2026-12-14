@@ -8,6 +8,9 @@ import { Avatar, Button, Card, Field, IconButton, Input } from '../components/ui
 type Edit = 'email' | 'password' | 'logout-all'
 type AccountSession = { user: User; tokens: { access_token: string; refresh_token: string } }
 
+const MIN_PASSWORD_LENGTH = 8
+const passwordHint = `Use at least ${MIN_PASSWORD_LENGTH} characters.`
+
 const actions = {
   email: 'Change email',
   password: 'Change password',
@@ -72,7 +75,7 @@ function EditDialog({ edit, close, saved }: {
         return setError('The email addresses do not match.')
     }
     if (edit === 'password') {
-      if (!password.trim() || [...password].length < 12) return setError('Use at least 12 characters.')
+      if (!password.trim() || [...password].length < MIN_PASSWORD_LENGTH) return setError(passwordHint)
       if (new TextEncoder().encode(password).length > 72) return setError('Use a shorter password. The limit is 72 UTF-8 bytes.')
       if (password !== data.get('confirm_password')) return setError('The new passwords do not match.')
       if (password === current_password) return setError('Choose a different password.')
@@ -121,7 +124,7 @@ function EditDialog({ edit, close, saved }: {
         </>}
         {edit === 'password' && <>
           <PasswordField name="new_password" label="New password" />
-          <p className="-mt-2 text-xs text-muted">Use at least 12 characters.</p>
+          <p className="-mt-2 text-xs text-muted">{passwordHint}</p>
           <PasswordField name="confirm_password" label="Confirm new password" />
         </>}
         {error && <p className="text-sm text-[#fca5a5]" role="alert">{error}</p>}

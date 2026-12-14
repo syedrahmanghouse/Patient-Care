@@ -35,6 +35,7 @@ from app.config import get_settings
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 settings = get_settings()
+MIN_PASSWORD_LENGTH = 8
 
 
 def _tokens(user: User) -> TokenPair:
@@ -113,8 +114,16 @@ async def change_password(
 ) -> AccountSession:
     current = payload.current_password.get_secret_value()
     password = payload.new_password.get_secret_value()
-    if len(password) < 12 or len(password.encode("utf-8")) > 72 or not password.strip() or "\x00" in password:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Use at least 12 characters and at most 72 UTF-8 bytes.")
+    if (
+        len(password) < MIN_PASSWORD_LENGTH
+        or len(password.encode("utf-8")) > 72
+        or not password.strip()
+        or "\x00" in password
+    ):
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"Use at least {MIN_PASSWORD_LENGTH} characters and at most 72 UTF-8 bytes.",
+        )
     await _require_password(user, current)
     if current == password:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Choose a different password.")
